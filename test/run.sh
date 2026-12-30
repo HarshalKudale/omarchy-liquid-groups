@@ -2,12 +2,12 @@
 # Drives real pointer drags and window actions in nested sessions and checks the
 # outcome. Each part is independent and has a session of its own.
 #   test/run.sh            every part, side by side
-#   test/run.sh <part>     geometry | actions | leaving | anywhere | minimize | titlebar
+#   test/run.sh <part>     geometry | where | columns | actions | leaving | anywhere | minimize | titlebar
 cd "$(dirname "$(readlink -f "$0")")/.."
 
 if [[ $# -eq 0 ]]; then
   pids=() status=0
-  for part in geometry actions leaving anywhere minimize titlebar; do
+  for part in geometry where columns actions leaving anywhere minimize titlebar; do
     "$0" "$part" & pids+=($!)
   done
   for pid in "${pids[@]}"; do wait "$pid" || status=1; done
@@ -58,6 +58,64 @@ join_two() { pull 2400 205 2145 205; check "drag joins two windows" "state | jq 
 join_three() { pull 2600 725 2110 705; check "drag stacks a third" "state | jq '.groups[0].windows|length==3'"; sleep 0.4; }
 
 case $PART in
+columns)
+  # Three columns of 400, joined left to right, then the other way round.
+  win "foot -a four" 0; check "a fourth window" "H clients -j | jq 'length==4'"
+  D 'hl.dsp.window.move({workspace="2",window="class:four"})'
+  pane() { state | jq -c ".groups[0].windows|map(select(.address==\"$(addr "$1")\"))[0].pane"; }
+  build() { # the order
+    E "for _, g in ipairs({$(state | jq -r '.groups|map(.id)|join(",")')}) do o.liquid.ungroup(g) end" >/dev/null; sleep 0.2
+    put one 1160 150 400 500; put two 1568 150 400 500; put three 1976 150 400 500; put four 1500 800 640 200; sleep 0.35
+    if [[ $1 == left ]]; then
+      D 'hl.dsp.focus({window="class:two"})'; E 'hl.plugin.liquid.merge("l")' >/dev/null; sleep 0.3
+      D 'hl.dsp.focus({window="class:three"})'; E 'hl.plugin.liquid.merge("l")' >/dev/null
+    else
+      D 'hl.dsp.focus({window="class:two"})'; E 'hl.plugin.liquid.merge("r")' >/dev/null; sleep 0.3
+      D 'hl.dsp.focus({window="class:one"})'; E 'hl.plugin.liquid.merge("r")' >/dev/null
+    fi
+    sleep 0.35
+  }
+  lands() { # pointer, x and width it should get, the columns that should keep their height
+    put four $(($1 - 320)) 800 640 200; sleep 0.35
+    pull "$1" 860 "$1" 770
+    check "$ORDER first, at $1: x $2, $3 wide" "pane four | jq '.[0]==$2 and .[2]==$3 and .[1]>400'"
+    local c; for c in one two three; do
+      check "  $c keeps its column" "[[ \$(pane $c | jq '.[2]==400') == true && \$(pane $c | jq '.[0]') == $(case $c in one) echo 1160 ;; two) echo 1568 ;; three) echo 1976 ;; esac) ]] && echo true"
+    done
+    for c in $4; do check "  $c keeps its height" "pane $c | jq '.[3]==500'"; done
+    sleep 0.3
+  }
+  for ORDER in left right; do
+    build $ORDER; lands 1360 1160 400 "two three"
+    build $ORDER; lands 1564 1160 808 "three"
+    build $ORDER; lands 1972 1568 808 "one"
+    build $ORDER; lands 1180 1160 1216 "one two three"
+  done
+  ;;
+where)
+  # The pointer picks the pane. How wide the window is makes no difference.
+  join_two
+  pane() { state | jq -c ".groups[0].windows|map(select(.address==\"$(addr "$1")\"))[0].pane"; }
+  under() { # width, pointer x, what to expect, check of the panes
+    put three $(($2 - $1 / 2)) 790 "$1" 260; sleep 0.35
+    pull "$2" 850 "$2" 770
+    check "$3" "$4"
+    sleep 0.4
+    D 'hl.dsp.focus({window="class:three"})'; E 'hl.plugin.liquid.eject()' >/dev/null
+    check "and out again" "state | jq '.groups[0].windows|length==2'"
+    E "o.liquid.ungroup($(state | jq '.groups[0].id'))" >/dev/null; sleep 0.2
+    put one 1160 150 760 520; put two 2200 220 480 360; put three 2480 760 420 260; sleep 0.35; join_two
+  }
+  FIRST="[[ \$(pane three | jq '.[0]==1160 and .[2]==760') == true && \$(pane two | jq '.[3]==520') == true ]] && echo true"
+  SECOND="[[ \$(pane three | jq '.[0]==1928 and .[2]==480') == true && \$(pane one | jq '.[3]==520') == true ]] && echo true"
+  BOTH="[[ \$(pane three | jq '.[0]==1160 and .[2]==1248') == true && \$(pane one | jq '.[1]') == \$(pane two | jq '.[1]') ]] && echo true"
+  under 300 1500 "a narrow one under the first column" "$FIRST"
+  under 1300 1500 "a wide one under the first column" "$FIRST"
+  under 300 2200 "a narrow one under the second" "$SECOND"
+  under 1300 2200 "a wide one under the second" "$SECOND"
+  under 300 1924 "a narrow one at the seam goes under both" "$BOTH"
+  under 1300 1924 "a wide one at the seam too" "$BOTH"
+  ;;
 geometry)
   pull 2400 205 2290 205; sleep 0.3
   check "a drop out of reach does not join" "state | jq '.groups==[] and .pulls==0'"

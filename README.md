@@ -43,6 +43,13 @@ altogether: groups become single windows where they stand.
 | `Super + Alt + W` | Close one window of the group |
 | `Super + M`, `Super + Alt + M` | Minimize, restore the last group |
 
+Where a window lands is up to the pointer, not to the size of the window. A
+bright line shows the edge it will go to:
+
+- at a column (or a row, from the side): along that one;
+- at the gap between two: along those two;
+- at either end of the group: along all of it.
+
 A line in the accent color, and the long dot in the titlebar, mark the window with the
 focus. Move the pointer to another, or use `Super + arrows`.
 

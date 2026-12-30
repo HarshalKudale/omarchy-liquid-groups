@@ -46,6 +46,8 @@ uniform vec4 uPull;       // the box the goo of a drag runs through, or no size
 uniform vec4 uHandle;     // center, half size
 uniform float uHandleA;
 uniform vec4  uMark;      // the pane with the focus: center, half size
+uniform vec4  uDrop;      // the edge a drop would go to: center, half size
+uniform float uDropA;
 uniform vec2  uMarkP;     // corner radius, opacity
 uniform int   uBarN;
 uniform vec4  uBar[4];      // center, half size
@@ -183,6 +185,11 @@ void main() {
         if (uMarkP.y > 0.0) {
             float m = abs(box(p - uMark.xy, uMark.zw, uMarkP.x) - 1.4 * s) - 1.2 * s;
             g = mix(g, uTint, clamp(0.5 - m, 0.0, 1.0) * uMarkP.y);
+        }
+        if (uDropA > 0.0) {
+            float m = box(p - uDrop.xy, uDrop.zw, 99.0);
+            g = mix(g, uTint, 0.55 * exp(-max(m, 0.0) / (5.0 * s)) * uDropA);
+            g = mix(g, mix(uTint, vec3(1.0), 0.35), clamp(0.5 - m, 0.0, 1.0) * uDropA);
         }
         col = clamp(g, 0.0, 1.0);
     }

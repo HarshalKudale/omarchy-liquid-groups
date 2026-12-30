@@ -80,9 +80,10 @@ struct SWin {
 
 // The goo between a dragged window and the one it is close to.
 struct SPull {
-    PHLWINDOWREF from, to;
-    eSide        side = eSide::RIGHT; // of `to`
-    SSpring      s;
+    PHLWINDOWREF        from, to, other; // `other` when it goes along two panes
+    eSide               side = eSide::RIGHT; // of `to`
+    SSpring             s;
+    std::optional<CBox> edge; // where it would land, on its way there
 };
 
 struct SShape {
@@ -102,8 +103,8 @@ struct SBlob {
     std::vector<SBar>      bars;
     std::vector<PHLWINDOW> members;
     std::vector<SShape>    panes, bridges;
-    std::optional<CBox>    handle, pull, mark;
-    double                 handleAlpha = 0, markAlpha = 0, focus = 0;
+    std::optional<CBox>    handle, pull, mark, drop;
+    double                 handleAlpha = 0, markAlpha = 0, dropAlpha = 0, focus = 0;
     CBox                   bounds;
     size_t                 hash = 0;
 };
@@ -409,7 +410,93 @@ static PNode leafFor(const PHLWINDOW& w) {
     return n;
 }
 
-static bool merge(const PHLWINDOW& from, const PHLWINDOW& to, eSide side) {
+static double sideOf(const CBox& b, eSide s) {
+    return s == eSide::LEFT ? b.x : s == eSide::RIGHT ? b.x + b.w : s == eSide::TOP ? b.y : b.y + b.h;
+}
+
+// Columns next to each other, or rows, however the tree holds them: a, b and c
+// are three in a row both as (a b) c and as a (b c).
+struct SSpan {
+    SNode*             run = nullptr;
+    std::vector<PNode> items;
+    size_t             at    = 0;     // this one and the next
+    bool               whole = false; // or all of the group
+};
+
+static void flatten(const SNode& run, bool horizontal, std::vector<PNode>& out) {
+    for (auto& n : {run.a, run.b}) {
+        if (!n->leaf() && n->horizontal == horizontal)
+            flatten(*n, horizontal, out);
+        else
+            out.push_back(n);
+    }
+}
+
+// What a drop on this side goes along: with `other` the pane past the seam, the
+// two columns there, with `other` the pane itself, the whole side of the group.
+static std::optional<SSpan> spanOf(const PGroup& g, const PHLWINDOW& to, const PHLWINDOW& other, eSide side) {
+    if (!g || !to || !other || !g->root->find(to) || !g->root->find(other))
+        return std::nullopt;
+    SSpan        out;
+    SNode* const LEAF = g->root->find(to);
+    const auto   ENDS = [&](SNode* n) { return std::abs(sideOf(n->box, side) - sideOf(LEAF->box, side)) < 1.5; };
+    if (to == other) {
+        out.run   = g->root.get();
+        out.whole = true;
+        return ENDS(out.run) && out.run != LEAF ? std::optional{out} : std::nullopt;
+    }
+    const bool H = !sideHorizontal(side);
+    out.run      = LEAF;
+    while (out.run && !out.run->find(other))
+        out.run = out.run->parent;
+    if (!out.run || out.run->horizontal != H)
+        return std::nullopt;
+    while (out.run->parent && out.run->parent->horizontal == H)
+        out.run = out.run->parent;
+    if (!ENDS(out.run))
+        return std::nullopt;
+    flatten(*out.run, H, out.items);
+    for (size_t i = 0; i + 1 < out.items.size(); i++) {
+        auto &x = *out.items[i], &y = *out.items[i + 1];
+        if ((x.find(to) && y.find(other)) || (x.find(other) && y.find(to))) {
+            out.at = i;
+            return out;
+        }
+    }
+    return std::nullopt;
+}
+
+// Makes the two one part of the tree, with everything staying where it is.
+static SNode* gather(const SSpan& s, double gap) {
+    if (s.whole || s.items.size() == 2)
+        return s.run;
+    const bool H    = s.run->horizontal;
+    auto       size = [H](const PNode& n) { return H ? n->box.w : n->box.h; };
+    auto       join = [&](SNode& n, const PNode& a, const PNode& b) {
+        n.horizontal = H;
+        n.a          = a;
+        n.b          = b;
+        n.ratio      = size(a) / (size(a) + size(b));
+        a->parent = b->parent = &n;
+        const CBox A = a->box, B = b->box;
+        n.box = H ? CBox{A.x, A.y, A.w + gap + B.w, A.h} : CBox{A.x, A.y, A.w, A.h + gap + B.h};
+    };
+    auto items = s.items;
+    auto pair  = std::make_shared<SNode>();
+    join(*pair, items[s.at], items[s.at + 1]);
+    items[s.at] = pair;
+    items.erase(items.begin() + s.at + 1);
+    while (items.size() > 2) {
+        auto rest = std::make_shared<SNode>();
+        join(*rest, items[items.size() - 2], items.back());
+        items.pop_back();
+        items.back() = rest;
+    }
+    join(*s.run, items[0], items[1]);
+    return pair.get();
+}
+
+static bool merge(const PHLWINDOW& from, const PHLWINDOW& to, eSide side, const PHLWINDOW& other = nullptr) {
     if (!from || !to || from == to || !eligible(from) || !eligible(to) || fullscreen(from) || fullscreen(to))
         return false;
 
@@ -440,17 +527,17 @@ static bool merge(const PHLWINDOW& from, const PHLWINDOW& to, eSide side) {
     const double GAP   = S->cfg.gap->value();
     const bool   H     = sideHorizontal(side);
     const bool   FIRST = side == eSide::LEFT || side == eSide::TOP;
-    SNode*       leaf  = dst->root->find(to);
+    const auto   SPAN  = spanOf(dst, to, other, side);
+    SNode*       leaf  = SPAN ? gather(*SPAN, GAP) : dst->root->find(to);
     const CBox   L = leaf->box, B = inside(dst);
 
-    // On the outside of the group a window that covers the whole edge makes the
-    // group longer. Anywhere else it shares the pane it was dropped against.
+    // Along a whole edge of the group it makes the group longer. Anywhere else it
+    // shares the room of what it was dropped against. Its own size has no say.
     const bool OUTSIDE = side == eSide::LEFT ? L.x <= B.x + 1 :
         side == eSide::RIGHT                 ? L.x + L.w >= B.x + B.w - 1 :
         side == eSide::TOP                   ? L.y <= B.y + 1 :
                                                L.y + L.h >= B.y + B.h - 1;
-    const double CROSSL = H ? L.h : L.w, CROSSB = H ? B.h : B.w, CROSSA = H ? ADDBOX.h : ADDBOX.w;
-    const bool   EXTEND = OUTSIDE && (CROSSL >= CROSSB - 1 || CROSSA > CROSSL * 1.5);
+    const bool   EXTEND = OUTSIDE && (H ? L.h >= B.h - 1 : L.w >= B.w - 1);
 
     auto         split = std::make_shared<SNode>();
     split->horizontal  = H;
@@ -584,36 +671,63 @@ static double overlap(double a0, double a1, double b0, double b1) {
 }
 
 struct SNear {
-    PHLWINDOW to;
+    PHLWINDOW to, other; // the pane, and what spanOf() makes of it
     eSide     side = eSide::RIGHT;
     double    gap  = 1e9;
 };
 
-// The closest pane whose edge faces one of ours.
-static SNear nearest(const PHLWINDOW& w, const CBox& box, double reach, std::optional<eSide> only = std::nullopt) {
-    SNear      best;
-    const auto MINE = groupOf(w);
+// Which pane a window lands on is up to where the pointer is, not how large the
+// window is. At the seam between two columns it lands along both, at an end of
+// the group along all.
+static SNear nearest(const PHLWINDOW& w, const CBox& box, const Vector2D& pointer, double reach, std::optional<eSide> only = std::nullopt) {
+    SNear        best;
+    const auto   MINE = groupOf(w);
+    const double GAP  = S->cfg.gap->value();
     for (auto& o : Desktop::windowState()->windows()) {
         if (o == w || o->m_workspace != w->m_workspace || !liquid(o) || fullscreen(o))
             continue;
         const auto OG = groupOf(o);
         if (OG && OG == MINE)
             continue;
-        const CBox T  = edged(o, goalBox(o));
-        const double OY = overlap(box.y, box.y + box.h, T.y, T.y + T.h), OX = overlap(box.x, box.x + box.w, T.x, T.x + T.w);
-        auto       consider = [&](eSide s, double gap, double cross, double least) {
-            if (only && *only != s)
+        const CBox P = goalBox(o), T = edged(o, P), BODY = OG ? OG->box : P;
+        auto       consider = [&](eSide s, double gap) {
+            if ((only && *only != s) || gap < -reach * 0.6 || gap > reach || std::abs(gap) >= std::abs(best.gap))
                 return;
-            if (cross < (only ? 1.0 : least * 0.3) || gap < -reach * 0.6 || gap > reach)
+            // Along the edge: x for a drop above or below, y for one beside.
+            const bool   X = !sideHorizontal(s);
+            const double B0 = X ? BODY.x : BODY.y, B1 = B0 + (X ? BODY.w : BODY.h);
+            const double T0 = X ? T.x : T.y, T1 = T0 + (X ? T.w : T.h);
+            const double W0 = X ? box.x : box.y, W1 = W0 + (X ? box.w : box.h);
+            if (overlap(W0, W1, B0, B1) < (only ? 1.0 : std::min(W1 - W0, B1 - B0) * 0.3))
                 return;
-            if (std::abs(gap) < std::abs(best.gap))
-                best = {o, s, gap};
+            const double AT = std::clamp(X ? pointer.x : pointer.y, B0 + 1, B1 - 1);
+            if (AT < T0 - GAP / 2 || AT > T1 + GAP / 2)
+                return;
+            best = {o, nullptr, s, gap};
+            if (!OG || only)
+                return;
+            const double NEAR = GAP / 2 + std::clamp((T1 - T0) * 0.15, 20.0, 56.0);
+            // Either end of the group is for all of it.
+            if ((AT < B0 + NEAR || AT > B1 - NEAR) && spanOf(OG, o, o, s)) {
+                best.other = o;
+                return;
+            }
+            for (auto& m : OG->root->windows()) {
+                if (m == o)
+                    continue;
+                const CBox   M  = edged(m, goalBox(m));
+                const double M0 = X ? M.x : M.y, M1 = M0 + (X ? M.w : M.h);
+                const bool   PAST = (std::abs(M0 - T1 - GAP) < 3 && AT > T1 - NEAR) || (std::abs(T0 - M1 - GAP) < 3 && AT < T0 + NEAR);
+                if (PAST && std::abs(sideOf(M, s) - sideOf(T, s)) < 1.5 && spanOf(OG, o, m, s)) {
+                    best.other = m;
+                    return;
+                }
+            }
         };
-        const double LH = std::min(box.h, T.h), LW = std::min(box.w, T.w);
-        consider(eSide::RIGHT, box.x - T.x - T.w, OY, LH);
-        consider(eSide::LEFT, T.x - box.x - box.w, OY, LH);
-        consider(eSide::BOTTOM, box.y - T.y - T.h, OX, LW);
-        consider(eSide::TOP, T.y - box.y - box.h, OX, LW);
+        consider(eSide::RIGHT, box.x - T.x - T.w);
+        consider(eSide::LEFT, T.x - box.x - box.w);
+        consider(eSide::BOTTOM, box.y - T.y - T.h);
+        consider(eSide::TOP, T.y - box.y - box.h);
     }
     return best;
 }
@@ -663,7 +777,7 @@ static void onDragMotion() {
 
     const auto   G     = groupOf(w);
     const double REACH = S->cfg.snap->value();
-    auto         near  = nearest(w, G ? G->box : goalBox(w), REACH);
+    auto         near  = nearest(w, G ? G->box : goalBox(w), g_pInputManager->getMouseCoordsInternal(), REACH);
 
     // Fresh out of a group it is still next to it: let it get away first.
     if (S->torn) {
@@ -673,6 +787,13 @@ static void onDragMotion() {
             S->torn = false;
     }
 
+    // Along the same side of the same body the goo slides over.
+    for (auto& p : S->pulls)
+        if (const auto T = p.to.lock(); near.to && T && p.from.lock() == w && p.side == near.side && p.s.goal > 0 && groupOf(T) && groupOf(T) == groupOf(near.to)) {
+            p.to    = near.to;
+            p.other = near.other;
+        }
+
     bool have = false;
     for (auto& p : S->pulls) {
         const bool SAME = near.to && p.from.lock() == w && p.to.lock() == near.to && p.side == near.side;
@@ -680,7 +801,7 @@ static void onDragMotion() {
         have |= SAME;
     }
     if (near.to && !have) {
-        SPull p{w, near.to, near.side, {}};
+        SPull p{w, near.to, near.other, near.side, {}, {}};
         p.s.goal = pullGoal(near.gap);
         S->pulls.push_back(p);
     }
@@ -707,7 +828,7 @@ static void onDragEnd() {
         if (!validMapped(w) || !w->isFloating())
             return;
         // Joined up means joined: the same point where the neck closes.
-        if (best.s.goal >= 0.55 && merge(w, best.to.lock(), best.side))
+        if (best.s.goal >= 0.55 && merge(w, best.to.lock(), best.side, best.other.lock()))
             std::erase_if(S->pulls, [&](const auto& p) { return p.from.lock() == w; });
     });
 }
@@ -1089,6 +1210,24 @@ static CBox currentBounds(SNode& n) {
     return out.value_or(n.box);
 }
 
+// What a pull runs to, as it is on screen.
+static CBox landing(const SPull& p) {
+    const auto T = p.to.lock();
+    const auto G = groupOf(T);
+    if (const auto SPAN = spanOf(G, T, p.other.lock(), p.side)) {
+        const CBox B = SPAN->whole ? currentBounds(*SPAN->run) : unite(currentBounds(*SPAN->items[SPAN->at]), currentBounds(*SPAN->items[SPAN->at + 1]));
+        return SPAN->run->box.y <= inside(G).y + 1 ? withTop(B) : B;
+    }
+    return edged(T, currentBox(T));
+}
+
+// The line along the edge a drop would go to, in the glass.
+static CBox landingEdge(const SPull& p) {
+    const CBox   B   = landing(p);
+    const double OUT = S->cfg.padding->value() / 2.0, AT = sideOf(B, p.side) + (p.side == eSide::LEFT || p.side == eSide::TOP ? -OUT : OUT), IN = 6;
+    return sideHorizontal(p.side) ? CBox{AT - 2, B.y + IN, 4, B.h - 2 * IN} : CBox{B.x + IN, AT - 2, B.w - 2 * IN, 4};
+}
+
 static void buildBlobs() {
     std::vector<SBlob>                 blobs;
     std::map<Desktop::View::CWindow*, int> where;
@@ -1150,7 +1289,7 @@ static void buildBlobs() {
         const int I = where[F.get()], J = where[T.get()];
         SBlob&    t = blobs[J];
         const auto G = groupOf(F);
-        const CBox FB = G ? withTop(currentBounds(*G->root)) : currentBox(F), TB = edged(T, currentBox(T));
+        const CBox FB = G ? withTop(currentBounds(*G->root)) : currentBox(F), TB = landing(p);
         if (I != J) {
             SBlob f = std::move(blobs[I]);
             for (auto& m : f.members)
@@ -1168,6 +1307,11 @@ static void buildBlobs() {
         }
         const bool FIRST = p.side == eSide::LEFT || p.side == eSide::TOP;
         addBridge(t, FIRST ? FB : TB, FIRST ? TB : FB, sideHorizontal(p.side), p.s.x, false);
+        // Full once letting go would join them.
+        if (const double A = std::clamp((p.s.x - 0.40) / 0.15, 0.0, 1.0); p.edge && A > t.dropAlpha) {
+            t.drop      = p.edge;
+            t.dropAlpha = A;
+        }
     }
 
     std::erase_if(blobs, [](const SBlob& b) { return b.members.empty(); });
@@ -1199,6 +1343,9 @@ static void buildBlobs() {
         hashIn(b.hash, b.markAlpha * 64);
         if (b.mark)
             hashIn(b.hash, SShape{*b.mark});
+        hashIn(b.hash, b.dropAlpha * 64);
+        if (b.drop)
+            hashIn(b.hash, SShape{*b.drop});
         if (b.handle)
             hashIn(b.hash, SShape{*b.handle});
         b.bounds.expand(PAD + SHADOW);
@@ -1336,8 +1483,17 @@ static void tick() {
                 adopt(w, false);
         }
 
-    for (auto& p : S->pulls)
+    for (auto& p : S->pulls) {
         p.s.step(DT, 22, 0.5);
+        if (p.from.expired() || p.to.expired())
+            continue;
+        const CBox TO = landingEdge(p);
+        if (!p.edge)
+            p.edge = TO;
+        const double K = 1 - std::exp(-26 * std::min(DT, 0.05));
+        for (auto [at, to] : {std::pair{&p.edge->x, TO.x}, {&p.edge->y, TO.y}, {&p.edge->w, TO.w}, {&p.edge->h, TO.h}})
+            *at = std::abs(to - *at) < 0.3 ? to : *at + (to - *at) * K;
+    }
     std::erase_if(S->pulls, [](const auto& p) { return p.from.expired() || p.to.expired() || (p.s.goal == 0 && std::abs(p.s.x) < 0.01 && std::abs(p.s.v) < 0.1); });
 
     for (auto& g : S->groups) {
@@ -1547,6 +1703,9 @@ class CLiquidPassElement : public IPassElement {
         const auto H = local(m_blob.handle.value_or(CBox{}));
         glUniform4f(U(SH, "uHandle"), H.middle().x, H.middle().y, H.w / 2, H.h / 2);
         glUniform1f(U(SH, "uHandleA"), m_blob.handle ? m_blob.handleAlpha : 0);
+        const auto E = local(m_blob.drop.value_or(CBox{}));
+        glUniform4f(U(SH, "uDrop"), E.middle().x, E.middle().y, E.w / 2, E.h / 2);
+        glUniform1f(U(SH, "uDropA"), m_blob.drop ? m_blob.dropAlpha : 0);
         const auto K = local(m_blob.mark.value_or(CBox{}));
         glUniform4f(U(SH, "uMark"), K.middle().x, K.middle().y, K.w / 2, K.h / 2);
         glUniform2f(U(SH, "uMarkP"), S->cfg.rounding->value() * SC, m_blob.mark ? m_blob.markAlpha : 0);
@@ -1737,7 +1896,8 @@ static int luaMerge(lua_State* L) {
     bool        ok   = false;
     if (W && liquid(W)) {
         const auto G = groupOf(W);
-        const auto N = nearest(W, G ? G->box : goalBox(W), 4000, SIDE);
+        const CBox B = G ? G->box : goalBox(W);
+        const auto N = nearest(W, B, B.middle(), 4000, SIDE);
         ok           = N.to && merge(W, N.to, SIDE);
     }
     lua_pushboolean(L, ok);
