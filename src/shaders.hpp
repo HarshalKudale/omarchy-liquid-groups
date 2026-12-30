@@ -45,12 +45,14 @@ uniform vec2 uBridgeP[32];// corner radius, blend radius
 uniform vec4 uPull;       // the box the goo of a drag runs through, or no size
 uniform vec4 uHandle;     // center, half size
 uniform float uHandleA;
+uniform vec4  uMark;      // the pane with the focus: center, half size
+uniform vec2  uMarkP;     // corner radius, opacity
 uniform int   uBarN;
 uniform vec4  uBar[4];      // center, half size
 uniform float uBarHover[4]; // button under the pointer, or -1
 uniform vec4  uBarColor;
 uniform vec3  uInk;
-uniform float uBarR;
+uniform vec2  uBarDots[4];  // how many windows, which has the focus
 
 float box(vec2 p, vec2 b, float r) {
     r = min(r, min(b.x, b.y));
@@ -86,10 +88,10 @@ float segment(vec2 p, vec2 a, vec2 b) {
 // Close, maximize and minimize, one stroke wide.
 float button(vec2 p, int i) {
     if (i == 0)
-        return min(segment(p, vec2(-4.5), vec2(4.5)), segment(p, vec2(-4.5, 4.5), vec2(4.5, -4.5)));
+        return min(segment(p, vec2(-3.8), vec2(3.8)), segment(p, vec2(-3.8, 3.8), vec2(3.8, -3.8)));
     if (i == 1)
-        return abs(max(abs(p.x), abs(p.y)) - 4.5);
-    return segment(p, vec2(-5.0, 0.0), vec2(5.0, 0.0));
+        return abs(box(p, vec2(4.2), 1.8));
+    return segment(p, vec2(-4.2, 0.0), vec2(4.2, 0.0));
 }
 
 void main() {
@@ -128,6 +130,16 @@ void main() {
         g = g * 1.06 + 0.10 + 0.08 * uFocus;
         g = mix(g, uTint, 0.07 + 0.13 * uFocus);
 
+        // The top of a group is tinted as titlebars are, and runs out into the
+        // glass instead of ending in an edge.
+        for (int i = 0; i < uBarN; i++) {
+            vec2  q = p - uBar[i].xy;
+            float x = 1.0 - smoothstep(uBar[i].z + 8.0 * s, uBar[i].z + 12.0 * s, abs(q.x));
+            float y = 1.0 - smoothstep(uBar[i].w - 2.0 * s, uBar[i].w + 22.0 * s, q.y);
+            float t = clamp(q.y / uBar[i].w * 0.5 + 0.5, 0.0, 1.0);
+            g = mix(g, uBarColor.rgb, x * y * uBarColor.a * mix(0.62, 0.86, t));
+        }
+
         // Lit from the top left, with a fainter bounce opposite.
         float light = dot(n, normalize(vec2(-0.55, -0.84)));
         float rim   = smoothstep(-2.2 * s, -0.4 * s, d);
@@ -137,19 +149,40 @@ void main() {
         // A soft contact line where the window sits in the glass.
         g *= 1.0 - 0.22 * (1.0 - smoothstep(0.0, 2.5 * s, inner));
         for (int i = 0; i < uBarN; i++) {
-            vec2  q = p - uBar[i].xy;
-            float f = clamp(0.5 - box(q, uBar[i].zw, uBarR), 0.0, 1.0);
-            if (f <= 0.0)
+            vec2  q   = p - uBar[i].xy;
+            vec2  h   = uBar[i].zw;
+            float ink = 0.55 + 0.35 * uFocus;
+            if (abs(q.x) > h.x || abs(q.y) > h.y)
                 continue;
-            g = mix(g, uBarColor.rgb, f * uBarColor.a);
+
+            // A dot for each window. The one with the focus is drawn out.
+            float x = -h.x + 16.0 * s;
+            for (int b = 0; b < int(uBarDots[i].x); b++) {
+                float on   = clamp(1.0 - abs(float(b) - uBarDots[i].y), 0.0, 1.0);
+                float half_ = (2.5 + 5.0 * on) * s;
+                float m    = box(q - vec2(x + half_, 0.0), vec2(half_, 2.5 * s), 99.0);
+                g = mix(g, mix(uInk, uTint, on), clamp(0.5 - m, 0.0, 1.0) * mix(0.35, 0.6 + 0.4 * uFocus, on));
+                x += 2.0 * half_ + 5.0 * s;
+            }
+
             for (int b = 0; b < 3; b++) {
-                vec2 c = (q - vec2(uBar[i].z, 0.0)) / s + vec2(28.0 + 28.0 * float(b), 0.0);
+                vec2 c = (q - vec2(h.x, 0.0)) / s + vec2(28.0 + 28.0 * float(b), 0.0);
                 if (abs(c.x) > 14.0)
                     continue;
-                if (abs(uBarHover[i] - float(b)) < 0.5)
-                    g = mix(g, uInk, 0.16 * f * clamp((0.5 - box(c, vec2(11.0), 6.0)) * s, 0.0, 1.0));
-                g = mix(g, uInk, f * (0.6 + 0.4 * uFocus) * clamp((1.05 - button(c, b)) * s, 0.0, 1.0));
+                bool hot = abs(uBarHover[i] - float(b)) < 0.5;
+                vec3 pen = uInk;
+                if (hot) {
+                    float m = clamp((0.5 - (length(c) - 10.5)) * s, 0.0, 1.0);
+                    g   = mix(g, b == 0 ? vec3(0.86, 0.27, 0.27) : uInk, m * (b == 0 ? 0.95 : 0.18));
+                    pen = b == 0 ? vec3(1.0) : uInk;
+                }
+                g = mix(g, pen, (hot ? 1.0 : ink) * clamp((1.1 - button(c, b)) * s, 0.0, 1.0));
             }
+        }
+        // A line around the window that has the focus.
+        if (uMarkP.y > 0.0) {
+            float m = abs(box(p - uMark.xy, uMark.zw, uMarkP.x) - 1.4 * s) - 1.2 * s;
+            g = mix(g, uTint, clamp(0.5 - m, 0.0, 1.0) * uMarkP.y);
         }
         col = clamp(g, 0.0, 1.0);
     }

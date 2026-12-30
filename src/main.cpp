@@ -93,7 +93,8 @@ struct SShape {
 // A group's titlebar.
 struct SBar {
     CBox        box;
-    int         group = 0, hover = -1;
+    int         group = 0, hover = -1, windows = 0;
+    double      active = 0; // which of them, on its way there
     std::string title;
 };
 
@@ -101,8 +102,8 @@ struct SBlob {
     std::vector<SBar>      bars;
     std::vector<PHLWINDOW> members;
     std::vector<SShape>    panes, bridges;
-    std::optional<CBox>    handle, pull;
-    double                 handleAlpha = 0, focus = 0;
+    std::optional<CBox>    handle, pull, mark;
+    double                 handleAlpha = 0, markAlpha = 0, focus = 0;
     CBox                   bounds;
     size_t                 hash = 0;
 };
@@ -125,6 +126,8 @@ struct SState {
 
     std::vector<SBlob>                   blobs;
     std::map<int, SSpring>               groupFocus;
+    std::map<int, double>                dots;
+    std::map<int, CBox>                  marks; // around the active pane, from its group's corner
 
     std::weak_ptr<SNode>                 hover, sizing;
     SSpring                              handle;
@@ -139,7 +142,7 @@ struct SState {
 
     PHLWINDOWREF                         dragged;
     eMouseBindMode                       dragMode = MBIND_INVALID;
-    bool                                 torn = false, busy = false, closing = false;
+    bool                                 torn = false, joining = false, busy = false, closing = false;
 
     std::chrono::steady_clock::time_point lastTick = std::chrono::steady_clock::now(), lastSize;
 
@@ -345,6 +348,8 @@ static void style(const PHLWINDOW& w, bool on) {
 static void forget(const PGroup& g) {
     std::erase(S->groups, g);
     S->groupFocus.erase(g->id);
+    S->marks.erase(g->id);
+    S->dots.erase(g->id);
     S->titles.erase(g->id);
 }
 
@@ -618,7 +623,12 @@ static double pullGoal(double gap) {
     return std::clamp(1.15 * (1.0 - std::max(gap - S->cfg.gap->value(), 0.0) / REACH), 0.0, 1.0);
 }
 
-// The bodies the goo runs between: whole groups when they are dragged.
+// The keys that make a drag join and part windows. Without them it only moves.
+static bool joinKeys() {
+    const auto MODS = g_pInputManager->getModsFromAllKBs();
+    return (MODS & Input::HL_MODIFIER_SHIFT) && (MODS & Input::HL_MODIFIER_META);
+}
+
 static void onDragMotion() {
     const auto& C = g_layoutManager->dragController();
     const auto  T = C->target();
@@ -636,8 +646,9 @@ static void onDragMotion() {
     }
 
     if (FRESH) {
-        S->torn = false;
-        if (groupOf(w) && !S->barDrag && (g_pInputManager->getModsFromAllKBs() & Input::HL_MODIFIER_SHIFT)) {
+        S->torn    = false;
+        S->joining = false;
+        if (groupOf(w) && !S->barDrag && joinKeys()) {
             removeWindow(w);
             S->torn = true;
         }
@@ -645,7 +656,9 @@ static void onDragMotion() {
 
     adopt(w, true);
 
-    if (!liquid(w))
+    // Once is enough, so the keys may be let go before the button.
+    S->joining = S->joining || joinKeys();
+    if (!S->joining || !liquid(w))
         return;
 
     const auto   G     = groupOf(w);
@@ -1103,11 +1116,15 @@ static void buildBlobs() {
             const CBox   IN = currentBounds(*g->root);
             const CBox   AT = {IN.x, IN.y - barHeight(), IN.w, barHeight()};
             const double E  = PAD * std::clamp(S->wins[WINS[0].get()].pad.x, 0.0, 1.0);
-            b.bars.push_back({AT, g->id, S->barHover.lock() == g ? S->barButton : -1, activeOf(g)->metadata().title()});
+            b.bars.push_back({AT, g->id, S->barHover.lock() == g ? S->barButton : -1, static_cast<int>(WINS.size()), S->dots[g->id], activeOf(g)->metadata().title()});
             // Glass under it, down behind the corners of the panes.
             b.bridges.insert(b.bridges.begin(), {CBox{AT.x - E, AT.y - E, AT.w + 2 * E, AT.h + 2 * (E + R)}, R + E, 0.01});
         }
         b.focus = S->groupFocus[g->id].x;
+        if (const auto M = S->marks.find(g->id); M != S->marks.end() && b.focus > 0.01) {
+            b.mark      = M->second.copy().translate(currentBounds(*g->root).pos());
+            b.markAlpha = std::clamp(b.focus, 0.0, 1.0);
+        }
         if (S->handle.x > 0.01 && S->handleBox.w > 0 && g->box.copy().expand(4).containsPoint(S->handleBox.middle())) {
             b.handle      = S->handleBox;
             b.handleAlpha = std::clamp(S->handle.x, 0.0, 1.0);
@@ -1144,6 +1161,10 @@ static void buildBlobs() {
             t.bridges.insert(t.bridges.end(), f.bridges.begin(), f.bridges.end());
             t.bars.insert(t.bars.end(), f.bars.begin(), f.bars.end());
             t.focus = std::max(t.focus, f.focus);
+            if (f.mark && f.markAlpha > t.markAlpha) {
+                t.mark      = f.mark;
+                t.markAlpha = f.markAlpha;
+            }
         }
         const bool FIRST = p.side == eSide::LEFT || p.side == eSide::TOP;
         addBridge(t, FIRST ? FB : TB, FIRST ? TB : FB, sideHorizontal(p.side), p.s.x, false);
@@ -1169,10 +1190,15 @@ static void buildBlobs() {
             b.bounds = unite(b.bounds, t.box);
             hashIn(b.hash, SShape{t.box});
             hashIn(b.hash, t.hover);
+            hashIn(b.hash, t.windows);
+            hashIn(b.hash, t.active * 32);
             hashIn(b.hash, static_cast<double>(std::hash<std::string>{}(t.title) % 100000007));
         }
         hashIn(b.hash, b.focus * 64);
         hashIn(b.hash, b.handleAlpha * 64);
+        hashIn(b.hash, b.markAlpha * 64);
+        if (b.mark)
+            hashIn(b.hash, SShape{*b.mark});
         if (b.handle)
             hashIn(b.hash, SShape{*b.handle});
         b.bounds.expand(PAD + SHADOW);
@@ -1320,6 +1346,23 @@ static void tick() {
             g->active = FOCUSED;
         f.goal  = FOCUSED && g->root->find(FOCUSED) ? 1 : 0;
         f.step(DT, 20, 1);
+
+        // Glides to the pane that is active now, or starts out on it.
+        const auto TO = currentBox(activeOf(g)).translate(-currentBounds(*g->root).pos());
+        const auto WINS  = g->root->windows();
+        const auto INDEX = static_cast<double>(std::ranges::find(WINS, activeOf(g)) - WINS.begin());
+        const auto IT    = S->marks.find(g->id);
+        if (IT == S->marks.end() || f.x < 0.05) {
+            S->marks[g->id] = TO;
+            S->dots[g->id]  = INDEX;
+        } else {
+            const double K = 1 - std::exp(-24 * std::min(DT, 0.05));
+            CBox&        m = IT->second;
+            for (auto [at, to] : {std::pair{&m.x, TO.x}, {&m.y, TO.y}, {&m.w, TO.w}, {&m.h, TO.h}})
+                *at = std::abs(to - *at) < 0.3 ? to : *at + (to - *at) * K;
+            double& dot = S->dots[g->id];
+            dot         = std::abs(INDEX - dot) < 0.02 ? INDEX : dot + (INDEX - dot) * K;
+        }
     }
 
     if (const auto n = S->sizing.lock() ? S->sizing.lock() : S->hover.lock(); n && !n->leaf()) {
@@ -1504,22 +1547,26 @@ class CLiquidPassElement : public IPassElement {
         const auto H = local(m_blob.handle.value_or(CBox{}));
         glUniform4f(U(SH, "uHandle"), H.middle().x, H.middle().y, H.w / 2, H.h / 2);
         glUniform1f(U(SH, "uHandleA"), m_blob.handle ? m_blob.handleAlpha : 0);
+        const auto K = local(m_blob.mark.value_or(CBox{}));
+        glUniform4f(U(SH, "uMark"), K.middle().x, K.middle().y, K.w / 2, K.h / 2);
+        glUniform2f(U(SH, "uMarkP"), S->cfg.rounding->value() * SC, m_blob.mark ? m_blob.markAlpha : 0);
 
-        std::vector<float> bars, hover;
+        std::vector<float> bars, hover, dots;
         for (auto& t : m_blob.bars) {
             const auto B = local(t.box);
             bars.insert(bars.end(), {(float)B.middle().x, (float)B.middle().y, (float)B.w / 2, (float)B.h / 2});
             hover.push_back(t.hover);
+            dots.insert(dots.end(), {(float)t.windows, (float)t.active});
         }
         const auto FACE = CHyprColor(static_cast<uint64_t>(S->cfg.barColor->value())), INK = CHyprColor(static_cast<uint64_t>(S->cfg.barText->value()));
         glUniform1i(U(SH, "uBarN"), m_blob.bars.size());
         if (!bars.empty()) {
             glUniform4fv(U(SH, "uBar"), m_blob.bars.size(), bars.data());
             glUniform1fv(U(SH, "uBarHover"), m_blob.bars.size(), hover.data());
+            glUniform2fv(U(SH, "uBarDots"), m_blob.bars.size(), dots.data());
         }
         glUniform4f(U(SH, "uBarColor"), FACE.r, FACE.g, FACE.b, FACE.a);
         glUniform3f(U(SH, "uInk"), INK.r, INK.g, INK.b);
-        glUniform1f(U(SH, "uBarR"), S->cfg.rounding->value() * SC);
 
         g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, GLASS ? GLASS->tex[0] : 0);
@@ -1538,7 +1585,9 @@ class CLiquidPassElement : public IPassElement {
         glBindTexture(GL_TEXTURE_2D, 0);
 
         for (auto& t : m_blob.bars) {
-            const int WIDTH = std::lround((t.box.w - 14 - 28 * BUTTONS - 24) * SC);
+            // In the middle, clear of the dots and the buttons.
+            const double SIDE  = std::max(14.0 + 28 * BUTTONS, 26.0 + 10 * t.windows + 10) + 10;
+            const int    WIDTH = std::lround((t.box.w - 2 * SIDE) * SC);
             if (WIDTH < 40 || t.title.empty())
                 continue;
             const std::string KEY = std::format("{} {} {:x} {}", WIDTH, SC, static_cast<uint64_t>(S->cfg.barText->value()), t.title);
@@ -1548,8 +1597,8 @@ class CLiquidPassElement : public IPassElement {
             if (!c.second || !c.second->ok())
                 continue;
             const auto B = local(t.box);
-            CBox       at{B.x + 14 * SC, B.y + (B.h - c.second->m_size.y) / 2, c.second->m_size.x, c.second->m_size.y};
-            g_pHyprOpenGL->renderTexture(ctx, c.second, at.round(), {.a = m_alpha});
+            CBox       at{B.x + (B.w - c.second->m_size.x) / 2, B.y + (B.h - c.second->m_size.y) / 2, c.second->m_size.x, c.second->m_size.y};
+            g_pHyprOpenGL->renderTexture(ctx, c.second, at.round(), {.a = m_alpha * static_cast<float>(0.6 + 0.4 * std::clamp(m_blob.focus, 0.0, 1.0))});
         }
         return {};
     }
@@ -1821,6 +1870,12 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     auto& E = Event::bus()->m_events;
     auto& L = S->listeners;
     L.push_back(E.window.open.listen([](PHLWINDOW w) { decorate(w); }));
+    // The frame that starts the line around it on its way.
+    L.push_back(E.window.active.listen([](PHLWINDOW w, Desktop::eFocusReason) {
+        for (auto& b : S->blobs)
+            if (b.mark || std::ranges::contains(b.members, w))
+                g_pHyprRenderer->damageBox(b.bounds);
+    }));
     L.push_back(E.window.close.listen([](PHLWINDOW w) { removeWindow(w); }));
     L.push_back(E.window.fullscreen.listen([](PHLWINDOW w) { onFullscreen(w); }));
     L.push_back(E.window.moveToWorkspace.listen([](PHLWINDOW w, PHLWORKSPACE ws) { onMoveWorkspace(w, ws); }));

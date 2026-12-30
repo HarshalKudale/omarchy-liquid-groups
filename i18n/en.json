@@ -4,7 +4,7 @@
   "tooltip.off": "Window groups are off",
   "toggle": "Group floating windows",
   "frames": "Glass around single windows",
-  "empty": "No groups yet. Drag one floating window up to another until they join.",
+  "empty": "No groups yet. Hold Super and Shift and drag one floating window up to another until they join.",
   "off": "Windows behave as usual.",
   "starting": "Turning on…",
   "stopping": "Turning off…",

@@ -7,7 +7,6 @@ cd "$(dirname "$(readlink -f "$0")")/.."
 export LIQUID_DEMO=1 LIQUID_LOG=$PWD/build/nested-demo.log HEADLESS=
 LIVE=(env "HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE" "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" hyprctl)
 SHOW=${LIQUID_MONITOR:-$(hyprctl monitors -j | jq -r 'sort_by(.id)|(map(select(.focused|not))+.)[0].name')}
-hyprctl eval 'hl.window_rule({ name = "liquid-nested", match = { class = "aquamarine", workspace = "name:9" }, no_initial_focus = true })' >/dev/null
 . test/isolated.sh
 . test/lib.sh
 PID=$(H instances -j | jq --arg s "$SIG" '.[]|select(.instance==$s)|.pid')

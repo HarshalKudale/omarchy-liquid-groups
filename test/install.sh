@@ -71,6 +71,14 @@ echo 'nonsense' >>"$SRC"
 ok "one that does not compile neither" "[[ \$('$LG' start | tail -1 | jq -r .state) == failed ]] && [[ \$(H liquid | jq -r .build) == $BEFORE ]]" 1
 cp "$T/good.cpp" "$SRC"
 
+# A new version, as omarchy plugin update brings it.
+echo '// newer' >>"$T/repo/src/main.cpp"
+git -C "$T/repo" -c user.name=t -c user.email=t@t commit -qam newer
+ok "omarchy plugin update" "omarchy-plugin-update liquid-groups --yes" 1
+ok "builds and swaps in the new one" "$IN && [[ \$(H liquid | jq -r .build) != $BEFORE ]]" 30
+sleep 4
+ok "which stays, with its keys" "$IN && $KEYS && $CLEAN"
+
 ok "omarchy plugin remove" "omarchy-plugin-remove liquid-groups --yes" 1
 ok "takes it out of Hyprland" "! $IN" 8
 ok "and leaves things as they were" "$STOCK && $MINE && $CLEAN && H version"

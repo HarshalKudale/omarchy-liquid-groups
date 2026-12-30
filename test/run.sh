@@ -40,6 +40,7 @@ check() { # name, command: polls for up to 3 seconds
 }
 D() { H dispatch "$1" >/dev/null; }
 put() { E "hl.dispatch(hl.dsp.window.resize({x=$4,y=$5,relative=false,window=\"class:$1\"})) hl.dispatch(hl.dsp.window.move({x=$2,y=$3,relative=false,window=\"class:$1\"}))" >/dev/null; }
+pull() { E 'hl.plugin.testkit.mods(65)' >/dev/null; drag "$@"; E 'hl.plugin.testkit.mods(0)' >/dev/null; }
 drag() { mv_ "$1" "$2"; btn true; glide "$1" "$2" "$3" "$4" 14; btn false; }
 box() { state | jq -c '.groups[0].box'; }
 n() { state | jq '.groups[0].windows|length'; }
@@ -53,14 +54,26 @@ put one 1160 150 760 520; put two 2200 220 480 360; put three 2480 740 420 260
 check "placed" "cl two '.at==[2200,220] and .size==[480,360]'"
 sleep 0.4
 
-join_two() { drag 2400 205 2145 205; check "drag joins two windows" "state | jq '(.groups|length)==1 and (.groups[0].windows|length)==2'"; sleep 0.4; }
-join_three() { drag 2600 725 2110 705; check "drag stacks a third" "state | jq '.groups[0].windows|length==3'"; sleep 0.4; }
+join_two() { pull 2400 205 2145 205; check "drag joins two windows" "state | jq '(.groups|length)==1 and (.groups[0].windows|length)==2'"; sleep 0.4; }
+join_three() { pull 2600 725 2110 705; check "drag stacks a third" "state | jq '.groups[0].windows|length==3'"; sleep 0.4; }
 
 case $PART in
 geometry)
-  drag 2400 205 2290 205; sleep 0.3
+  pull 2400 205 2290 205; sleep 0.3
   check "a drop out of reach does not join" "state | jq '.groups==[] and .pulls==0'"
   put two 2200 220 480 360; sleep 0.4
+  drag 2400 205 2145 205; sleep 0.3
+  check "nor does a drag without the keys" "state | jq '.groups==[] and .pulls==0'"
+  put two 2200 220 480 360; sleep 0.4
+  E 'hl.plugin.testkit.mods(64)' >/dev/null; drag 2400 300 2145 300; E 'hl.plugin.testkit.mods(0)' >/dev/null; sleep 0.3
+  check "or with super alone" "state | jq '.groups==[]'"
+  put two 2200 220 480 360; sleep 0.4
+  E 'hl.plugin.testkit.mods(65)' >/dev/null; mv_ 2400 400; btn true; glide 2400 400 2145 400 14
+  E 'hl.plugin.testkit.mods(0)' >/dev/null; btn false
+  check "super and shift join from inside a window, even let go before the button" "state | jq '.groups[0].windows|length==2'"
+  sleep 0.3
+  E "o.liquid.ungroup($(state | jq '.groups[0].id'))" >/dev/null
+  put one 1160 150 760 520; put two 2200 220 480 360; sleep 0.4
   join_two; join_three
   check "the outer box stays" "box | jq '.==[1160,120,1248,550]'"
   drag 1924 400 1700 400

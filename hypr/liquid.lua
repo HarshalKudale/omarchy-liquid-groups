@@ -165,5 +165,5 @@ bind("72 W", "SUPER + ALT + W", "Close one window of a group", function() liquid
 bind("64 M", "SUPER + M", "Minimize window or group", function() o.liquid.minimize() end)
 bind("72 M", "SUPER + ALT + M", "Restore last minimized group", function() o.liquid.restore() end)
 
--- Shift while dragging a window pulls it out of its group, by any part of it.
-bind("65 mouse:272", "SUPER + SHIFT + mouse:272", "Pull window out of a group", hl.dsp.window.drag(), { mouse = true })
+-- Drags that join windows and pull them out of a group, by any part of them.
+bind("65 mouse:272", "SUPER + SHIFT + mouse:272", "Drag window into or out of a group", hl.dsp.window.drag(), { mouse = true })

@@ -8,6 +8,10 @@ export LIQUID_ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 export LIQUID_WALLPAPER=${LIQUID_WALLPAPER:-$(readlink -f ~/.local/state/omarchy/current/background)}
 LOG=${LIQUID_LOG:-$LIQUID_ROOT/build/nested.log}
 export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1
+# Out of sight and out of reach of the real pointer, and at one size: tiled, the
+# sessions would resize each other, which moves the test output. A reload drops the
+# rule, so it is set each time.
+hyprctl eval 'hl.window_rule({ name = "liquid-nested", match = { class = "aquamarine" }, workspace = "special:liquid-tests silent", no_initial_focus = true, float = true, size = "1100 700" })' >/dev/null
 run=(setsid)
 if [[ -n ${LIQUID_HOME:-} ]]; then
   export WAYLAND_DISPLAY=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY HOME=$LIQUID_HOME XDG_RUNTIME_DIR=$LIQUID_RUN

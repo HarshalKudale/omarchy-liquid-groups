@@ -1,7 +1,8 @@
 # Liquid Groups
 
 An [Omarchy](https://omarchy.org) plugin that lets floating windows fuse into
-groups. Drag one window up to another and a neck of glass grows between them;
+groups. Hold `Super + Shift`, drag one window up to another and a neck of glass
+grows between them;
 let go and they are one: a group that moves, maximizes, minimizes and closes as
 a single window, under one titlebar.
 
@@ -32,8 +33,8 @@ altogether: groups become single windows where they stand.
 
 | | |
 |---|---|
-| Drag a floating window to another | Join them |
-| `Super + Shift` + drag in a window | Pull it out |
+| `Super + Shift` + drag a floating window to another | Join them |
+| `Super + Shift` + drag a window in a group | Pull it out |
 | `Super` + drag, or drag the titlebar | Move the group |
 | Drag the gap between two windows | Resize them |
 | `Super + Alt + arrows` | Join in that direction |
@@ -41,6 +42,9 @@ altogether: groups become single windows where they stand.
 | `Super + J` | Turn the split |
 | `Super + Alt + W` | Close one window of the group |
 | `Super + M`, `Super + Alt + M` | Minimize, restore the last group |
+
+A line in the accent color, and the long dot in the titlebar, mark the window with the
+focus. Move the pointer to another, or use `Super + arrows`.
 
 Tiled windows keep what Omarchy has on these keys, and keys you have changed
 yourself stay yours.

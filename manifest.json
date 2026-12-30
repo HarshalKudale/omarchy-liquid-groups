@@ -2,11 +2,10 @@
   "schemaVersion": 1,
   "id": "liquid-groups",
   "name": "Liquid Groups",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "HarshalKudale",
-  "description": "Drag floating windows together and they fuse into one: a group that moves, maximizes, minimizes and closes as a single window.",
+  "description": "Super + Shift + drag floating windows together and they fuse into one: a group that moves, maximizes, minimizes and closes as a single window.",
   "kinds": ["service", "bar-widget"],
-  "keepLoaded": true,
   "entryPoints": { "service": "Service.qml", "barWidget": "BarWidget.qml" },
   "barWidget": {
     "displayName": "Liquid Groups",

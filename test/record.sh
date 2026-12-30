@@ -27,10 +27,11 @@ REC=$!
 win "foot -a editor -o main.font=monospace:size=12 bash -c 'less -R +1 $PWD/src/model.hpp'" 0.5; put editor 1200 170 900 640; sleep .5
 win "foot -a notes -o main.font=monospace:size=13 bash -c 'less $PWD/build/notes.md'" 0.5; put notes 2330 230 480 380; sleep .5
 win "foot -a stats -o main.font=monospace:size=12 bash -c 'cal; read'" 0.5; put stats 2490 750 460 270; sleep .9
-ease 2100 900 2500 215 .5; btn true; ease 2500 215 2330 215 1.0; sleep .5; ease 2330 215 2285 205 .5; sleep .3; btn false; sleep .9
-ease 2285 205 2650 735 .5; btn true; ease 2650 735 2280 865 1.0; sleep .4; ease 2280 865 2280 838 .4; sleep .3; btn false; sleep 1.0
+ease 2100 900 2500 215 .5; E 'hl.plugin.testkit.mods(65)' >/dev/null; btn true; ease 2500 215 2330 215 1.0; sleep .5; ease 2330 215 2285 205 .5; sleep .3; btn false; sleep .9
+ease 2285 205 2650 735 .5; btn true; ease 2650 735 2280 865 1.0; sleep .4; ease 2280 865 2280 838 .4; sleep .3; btn false; E 'hl.plugin.testkit.mods(0)' >/dev/null; sleep 1.0
 ease 2280 838 2104 500 .5; sleep .3; btn true; ease 2104 500 1850 500 .8; ease 1850 500 2220 500 1.0; btn false; sleep .5
 ease 2220 500 1600 155 .5; btn true; ease 1600 155 1760 230 .7; ease 1760 230 1640 130 .7; btn false; sleep .5
+for c in notes stats editor; do D "hl.dsp.focus({window=\"class:$c\"})"; sleep .7; done
 D 'hl.dsp.window.move({workspace="special:minimized",follow=false,window="class:editor"})'; sleep 1
 D 'hl.dsp.window.move({workspace="2",follow=false,window="class:editor"})'; sleep 1.2
 touch "$FRAMES/stop"; wait $REC
