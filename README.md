@@ -3,8 +3,8 @@
 An [Omarchy](https://omarchy.org) plugin that lets floating windows fuse into
 groups. Hold `Super + Shift`, drag one window up to another and a neck of glass
 grows between them;
-let go and they are one: a group that moves, maximizes, minimizes and closes as
-a single window, under one titlebar.
+let go and they are one: a group that moves, maximizes and minimizes as a
+single window, under one titlebar.
 
 It adds to floating rather than being a layout of its own, so it works on every
 workspace. Floating windows group above a tiling or scrolling layout too. Tiled
@@ -40,7 +40,7 @@ altogether: groups become single windows where they stand.
 | `Super + Alt + arrows` | Join in that direction |
 | `Super + Alt + G` | Take the window out |
 | `Super + J` | Turn the split |
-| `Super + Alt + W` | Close one window of the group |
+| `Super + W` | Close one window; the × of the titlebar closes them all |
 | `Super + M`, `Super + Alt + M` | Minimize, restore the last group |
 
 Where a window lands is up to the pointer, not to the size of the window. A

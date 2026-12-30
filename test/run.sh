@@ -261,8 +261,12 @@ actions)
   check "and back" "H clients -j | jq 'all(.[]; .workspace.id==2)'"
   win "foot -a other" 0
   check "another window opens" "H clients -j | jq 'length==4'"
-  D 'hl.dsp.window.close({window="class:two"})'
-  check "closing one closes the group, not the rest" "H clients -j | jq 'map(.class)==[\"other\"]'"
+  # What Super + W and Super + Q do.
+  D 'hl.dsp.focus({window="class:two"})'; D 'hl.dsp.window.close()'
+  check "closing closes the window in focus only" "H clients -j | jq 'map(.class)|sort==[\"one\",\"other\",\"three\"]'"
+  check "and the others stay a group" "state | jq '.groups[0].windows|length==2'"
+  D 'hl.dsp.window.close({window="class:three"})'
+  check "with one left there is no group" "[[ \$(state | jq '.groups==[]') == true && \$(H clients -j | jq 'map(.class)|sort==[\"one\",\"other\"]') == true ]] && echo true"
   ;;
 anywhere)
   # Groups are made of floating windows, whatever the workspace does.

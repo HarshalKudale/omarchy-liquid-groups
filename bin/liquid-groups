@@ -100,7 +100,7 @@ taken() {
     {"64 M": "Minimize window to the dock", "64 J": "Toggle window split", "72 G": "Move active window out of group",
      "72 LEFT": "Move window to group on left", "72 RIGHT": "Move window to group on right",
      "72 UP": "Move window to group on top", "72 DOWN": "Move window to group on bottom",
-     "72 M": "", "72 W": "", "65 mouse:272": ""} as $stock
+     "72 M": "", "65 mouse:272": ""} as $stock
     | [.[] | {key: "\(.modmask) \(if .key | startswith("mouse") then .key else .key | ascii_upcase end)", description}
        | select($stock[.key] != null and $stock[.key] != .description) | "[\"\(.key)\"]=true"]
     | "{" + join(",") + "}"'

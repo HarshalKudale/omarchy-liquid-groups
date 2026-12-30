@@ -67,7 +67,7 @@ struct SConfig {
     SP<Config::Values::CIntValue>   padding, gap, rounding, snap, bar, barTextSize;
     SP<Config::Values::CFloatValue> opacity;
     SP<Config::Values::CColorValue> tint, barColor, barText;
-    SP<Config::Values::CBoolValue>  closeGroup, single;
+    SP<Config::Values::CBoolValue>  single;
     SP<Config::Values::CStringValue> wallpaper, barFont;
 };
 
@@ -144,7 +144,7 @@ struct SState {
 
     PHLWINDOWREF                         dragged;
     eMouseBindMode                       dragMode = MBIND_INVALID;
-    bool                                 torn = false, joining = false, busy = false, closing = false;
+    bool                                 torn = false, joining = false, busy = false;
 
     std::chrono::steady_clock::time_point lastTick = std::chrono::steady_clock::now(), lastSize;
 
@@ -153,7 +153,6 @@ struct SState {
 
     SP<CShader>                          liquid, down, downExt, blur;
     std::map<MONITORID, SGlass>          glass;
-    CFunctionHook*                       closeHook = nullptr;
     SP<IPC::Socket1::SCommand>           command;
     std::vector<CHyprSignalListener>     listeners;
 };
@@ -1059,6 +1058,11 @@ static void toggleMaximize(const PGroup& g) {
     applyGroup(g, false);
 }
 
+static void closeAll(const PGroup& g) {
+    for (auto& m : g->root->windows())
+        m->sendClose();
+}
+
 static void pressBar(const PGroup& g, const Vector2D& pos, bool dragOnly) {
     const auto NOW    = std::chrono::steady_clock::now();
     const auto w      = activeOf(g);
@@ -1070,12 +1074,9 @@ static void pressBar(const PGroup& g, const Vector2D& pos, bool dragOnly) {
     for (auto& m : g->root->windows())
         Desktop::windowState()->raise(m);
 
-    if (BUTTON == CLOSE) {
-        S->closing = true;
-        for (auto& m : g->root->windows())
-            m->sendClose();
-        S->closing = false;
-    } else if (BUTTON == MINIMIZE)
+    if (BUTTON == CLOSE)
+        closeAll(g);
+    else if (BUTTON == MINIMIZE)
         Config::Supplementary::executor()->spawn("hyprctl eval 'o.liquid.minimize()'");
     else if (BUTTON == MAXIMIZE || TWICE)
         toggleMaximize(g);
@@ -1181,22 +1182,6 @@ static void onMouseButton(const IPointer::SButtonEvent& e, Event::SCallbackInfo&
 }
 
 // ---------------------------------------------------------------- group actions
-
-using origSendClose = void (*)(Desktop::View::CWindow*);
-
-static void hkSendClose(Desktop::View::CWindow* self) {
-    const auto CALL = reinterpret_cast<origSendClose>(S->closeHook->m_original);
-    const auto w    = self->m_self.lock();
-    const auto G    = w && !S->closing && S->cfg.closeGroup->value() ? groupOf(w) : nullptr;
-    if (!G) {
-        CALL(self);
-        return;
-    }
-    S->closing = true;
-    for (auto& m : G->root->windows())
-        CALL(m.get());
-    S->closing = false;
-}
 
 static void onFullscreen(const PHLWINDOW& w) {
     if (S->busy)
@@ -1978,12 +1963,8 @@ static int luaUngroup(lua_State* L) {
 }
 
 static int luaClose(lua_State* L) {
-    if (const auto G = groupById(L)) {
-        S->closing = true;
-        for (auto& m : G->root->windows())
-            m->sendClose();
-        S->closing = false;
-    }
+    if (const auto G = groupById(L))
+        closeAll(G);
     return 0;
 }
 
@@ -2019,15 +2000,6 @@ static int luaSplit(lua_State* L) {
     const auto W = Desktop::focusState()->window();
     lua_pushboolean(L, W && toggleSplit(W));
     return 1;
-}
-
-static int luaClosePane(lua_State* L) {
-    if (const auto W = Desktop::focusState()->window()) {
-        S->closing = true;
-        W->sendClose();
-        S->closing = false;
-    }
-    return 0;
 }
 
 // The minimized groups, last one first: { { id, address of a member }, ... }
@@ -2095,7 +2067,6 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     c.snap       = makeShared<CIntValue>("plugin:liquid:snap", "Distance at which glass starts to reach out", 90);
     c.opacity    = makeShared<CFloatValue>("plugin:liquid:opacity", "Opacity of the glass", 0.94F);
     c.tint       = makeShared<CColorValue>("plugin:liquid:tint", "Accent color of the glass", 0xffffffff);
-    c.closeGroup = makeShared<CBoolValue>("plugin:liquid:close_group", "Closing a window closes its group", true);
     c.single     = makeShared<CBoolValue>("plugin:liquid:single", "Frame windows that are not in a group too", true);
     c.bar        = makeShared<CIntValue>("plugin:liquid:bar", "Height of a group's titlebar, 0 to leave windows their own", 30);
     c.barColor   = makeShared<CColorValue>("plugin:liquid:bar_color", "Color of a group's titlebar over the glass", 0xcc222222);
@@ -2110,7 +2081,6 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     HyprlandAPI::addConfigValueV2(PHANDLE, c.snap);
     HyprlandAPI::addConfigValueV2(PHANDLE, c.opacity);
     HyprlandAPI::addConfigValueV2(PHANDLE, c.tint);
-    HyprlandAPI::addConfigValueV2(PHANDLE, c.closeGroup);
     HyprlandAPI::addConfigValueV2(PHANDLE, c.single);
     HyprlandAPI::addConfigValueV2(PHANDLE, c.bar);
     HyprlandAPI::addConfigValueV2(PHANDLE, c.barColor);
@@ -2127,7 +2097,6 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     HyprlandAPI::addLuaFunction(PHANDLE, "liquid", "merge", ::luaMerge);
     HyprlandAPI::addLuaFunction(PHANDLE, "liquid", "eject", ::luaEject);
     HyprlandAPI::addLuaFunction(PHANDLE, "liquid", "toggle_split", ::luaSplit);
-    HyprlandAPI::addLuaFunction(PHANDLE, "liquid", "close_pane", ::luaClosePane);
     HyprlandAPI::addLuaFunction(PHANDLE, "liquid", "minimized", ::luaMinimized);
 
     S->command = HyprlandAPI::registerHyprCtlCommand(PHANDLE, {.name = "liquid", .handler = [](const IPC::Socket1::SRequest&) { return IPC::Socket1::SResponse{dump()}; }});
@@ -2159,14 +2128,6 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     }));
     L.push_back(g_layoutManager->dragController()->m_events.motion.listen([] { onDragMotion(); }));
     L.push_back(g_layoutManager->dragController()->m_events.ended.listen([] { onDragEnd(); }));
-
-    for (const auto& f : HyprlandAPI::findFunctionsByName(PHANDLE, "sendClose"))
-        if (f.demangled.contains("Desktop::View::CWindow::sendClose"))
-            S->closeHook = HyprlandAPI::createFunctionHook(PHANDLE, f.address, reinterpret_cast<void*>(&hkSendClose));
-    if (S->closeHook && !S->closeHook->hook())
-        S->closeHook = nullptr;
-    if (!S->closeHook)
-        HyprlandAPI::addNotification(PHANDLE, "[liquid] closing a whole group is not available", CHyprColor{1.0, 0.7, 0.2, 1.0}, 5000);
 
     for (auto& w : Desktop::windowState()->windows())
         if (validMapped(w))

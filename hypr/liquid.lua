@@ -161,7 +161,6 @@ for key, direction in pairs({ LEFT = "l", RIGHT = "r", UP = "u", DOWN = "d" }) d
 end
 bind("72 G", "SUPER + ALT + G", "Move active window out of group", either(function() liquid.eject() end, hl.dsp.window.move({ out_of_group = true })))
 bind("64 J", "SUPER + J", "Toggle window split", either(function() liquid.toggle_split() end, hl.dsp.layout("togglesplit")))
-bind("72 W", "SUPER + ALT + W", "Close one window of a group", function() liquid.close_pane() end)
 bind("64 M", "SUPER + M", "Minimize window or group", function() o.liquid.minimize() end)
 bind("72 M", "SUPER + ALT + M", "Restore last minimized group", function() o.liquid.restore() end)
 

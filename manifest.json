@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "liquid-groups",
   "name": "Liquid Groups",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "author": "HarshalKudale",
   "description": "Super + Shift + drag floating windows together and they fuse into one: a group that moves, maximizes, minimizes and closes as a single window.",
   "kinds": ["service", "bar-widget"],
