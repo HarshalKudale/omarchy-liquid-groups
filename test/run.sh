@@ -2,12 +2,12 @@
 # Drives real pointer drags and window actions in nested sessions and checks the
 # outcome. Each part is independent and has a session of its own.
 #   test/run.sh            every part, side by side
-#   test/run.sh <part>     geometry | where | columns | sizes | actions | leaving | anywhere | minimize | titlebar
+#   test/run.sh <part>     geometry | where | columns | sizes | room | full | actions | leaving | anywhere | minimize | titlebar
 cd "$(dirname "$(readlink -f "$0")")/.."
 
 if [[ $# -eq 0 ]]; then
   pids=() status=0
-  for part in geometry where columns sizes actions leaving anywhere minimize titlebar; do
+  for part in geometry where columns sizes room full actions leaving anywhere minimize titlebar; do
     "$0" "$part" & pids+=($!)
   done
   for pid in "${pids[@]}"; do wait "$pid" || status=1; done
@@ -126,6 +126,68 @@ sizes)
   check "in a group of the same size" "box | jq --argjson b '$BEFORE' '.==\$b'"
   out three; check "which it still has after" "box | jq --argjson b '$BEFORE' '.==\$b'"
   check "with the column as it was" "cl two '.size==[300,500]'"
+  ;;
+room)
+  # A group stays where it is when something is added. What is added fits in.
+  again() { # the height of the two, and where the third starts
+    E "for _, g in ipairs({$(state | jq -r '.groups|map(.id)|join(",")')}) do o.liquid.ungroup(g) end" >/dev/null; sleep 0.2
+    put one 1160 "$2" 600 "$1"; put two 1768 "$2" 500 "$1"; sleep 0.3
+    D 'hl.dsp.focus({window="class:two"})'; E 'hl.plugin.liquid.merge("l")' >/dev/null; sleep 0.35
+  }
+  three() { state | jq -c ".groups[0].windows|map(select(.address==\"$(addr three)\"))[0].pane"; }
+  again 600 45; put three 1140 700 500 300; sleep 0.3; pull 1175 730 1175 690
+  check "with room it goes under at its own height" "[[ \$(box | jq -c .) == '[1160,15,1108,938]' && \$(three | jq '.[3]') == 300 ]] && echo true"
+  again 600 45; put three 1140 700 500 700; sleep 0.3; pull 1175 730 1175 690
+  check "with less it takes what there is" "box | jq '.==[1160,15,1108,1052]'"
+  check "and the group is as it was" "cl one '.at==[1160,45] and .size==[600,600]'"
+  again 900 45; put three 1140 960 500 700; sleep 0.3; pull 1175 990 1175 980
+  check "with next to none the group stays in place" "box | jq '.==[1160,15,1108,1052]'"
+  check "and gives up a quarter of the screen" "three | jq '.[3]>=262 and .[3]<=266'"
+  again 500 560; put three 1140 100 500 700; sleep 0.3; pull 1175 700 1175 430
+  check "the same above: the bottom stays" "box | jq '.[1]>=13 and .[1]+.[3]==1060'"
+  check "and the group as it was" "cl one '.at==[1160,560] and .size==[600,500]'"
+  # One that won't be smaller than 600, as browsers and the like have it.
+  E "for _, g in ipairs({$(state | jq -r '.groups|map(.id)|join(",")')}) do o.liquid.ungroup(g) end" >/dev/null
+  put two 2500 45 400 300; kill "$(cl one .pid)"; check "a window closes" "H clients -j | jq 'length==2'"
+  win "env MIN_H=600 qs -p $PWD/test/minsize.qml" 0; check "a stiff one opens" "H clients -j | jq 'length==3'"
+  S='map(select(.title=="stiff"))[0]'
+  E 'hl.dispatch(hl.dsp.window.resize({x=600,y=700,relative=false,window="title:stiff"})) hl.dispatch(hl.dsp.window.move({x=1160,y=45,relative=false,window="title:stiff"}))' >/dev/null
+  put two 1768 45 500 700; sleep 0.35
+  D 'hl.dsp.focus({window="class:two"})'; E 'hl.plugin.liquid.merge("l")' >/dev/null; sleep 0.35
+  put three 1140 805 500 700; sleep 0.3; pull 1175 825 1175 790; sleep 0.5
+  check "under a stiff one the group stays in place" "box | jq '.==[1160,15,1108,1052]'"
+  check "with the stiff one at its least or more" "H clients -j | jq '$S|.size[1]>=600 and .at[1]==45'"
+  # One under it, where the two need more than there is: the titlebar stays in reach.
+  D 'hl.dsp.focus({window="class:three"})'; E 'hl.plugin.liquid.eject()' >/dev/null; sleep 0.3
+  put three 1200 800 500 700; sleep 0.3; pull 1460 850 1460 780; sleep 0.5
+  check "sharing its column keeps the least too" "H clients -j | jq '$S|.size[1]>=600'"
+  check "with the group on the screen" "box | jq '.[1]>=13 and .[1]+.[3]<=1067'"
+  ;;
+full)
+  # Full screen and back: everything where it was, also after the group changed.
+  sizes() { H clients -j | jq -c 'map({key:.class,value:[.at,.size]})|from_entries'; }
+  put one 1160 150 500 500; put two 1668 150 300 500; put three 1976 150 400 500; sleep 0.35
+  D 'hl.dsp.focus({window="class:two"})'; E 'hl.plugin.liquid.merge("l")' >/dev/null; sleep 0.3
+  D 'hl.dsp.focus({window="class:three"})'; E 'hl.plugin.liquid.merge("l")' >/dev/null; sleep 0.35
+  put two 1668 150 420 640; sleep 0.35
+  check "a row of three, resized since" "box | jq '.[3]==670'"
+  there_and_back() { # mode, what it does meanwhile
+    local c m; for c in one two three; do
+      D "hl.dsp.focus({window=\"class:$c\"})"; sleep 0.2; WAS=$(sizes); WASBOX=$(box)
+      D "hl.dsp.window.fullscreen({mode=\"$1\"})"; check "$c goes $1" "[[ \$(sizes) != '$WAS' ]] && echo true"; sleep 0.3
+      D "hl.dsp.window.fullscreen({mode=\"$1\"})"; sleep 0.5
+      check "$c comes back from $1, and all is where it was" "[[ \$(sizes) == '$WAS' && \$(box) == '$WASBOX' ]] && echo true"
+    done
+  }
+  there_and_back fullscreen
+  there_and_back maximized
+  drag 1900 135 2000 235; sleep 0.3
+  there_and_back fullscreen
+  # One closes while another is in fullscreen.
+  D 'hl.dsp.focus({window="class:two"})'; D 'hl.dsp.window.fullscreen({mode="fullscreen"})'; sleep 0.3
+  kill "$(cl one .pid)"; check "one closes meanwhile" "H clients -j | jq 'length==2'"; sleep 0.3; WASBOX=$(box)
+  D 'hl.dsp.window.fullscreen({mode="fullscreen",window="class:two"})'; sleep 0.5
+  check "the other comes back to its place in what is left" "[[ \$(box) == '$WASBOX' && \$(cl two .size[1]) == 640 ]] && echo true"
   ;;
 where)
   # The pointer picks the pane. How wide the window is makes no difference.

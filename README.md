@@ -50,6 +50,9 @@ bright line shows the edge it will go to:
 - at the gap between two: along those two;
 - at either end of the group: along all of it.
 
+A group never moves to make room. What you add takes the space there is next to
+it; where there is hardly any, it gets a quarter of the screen from the group.
+
 A window that leaves keeps its size, and so do the ones that stay: the group gets
 smaller by it. Where it shared a column, its room goes back to that column.
 

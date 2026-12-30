@@ -76,6 +76,7 @@ struct SWin {
     SSpring      pad;
     bool         styled = false;
     CBox         reserved; // what decorations took when last looked at
+    bool full = false; // fullscreen at the last tick
 };
 
 // The goo between a dragged window and the one it is close to.
@@ -285,24 +286,16 @@ static void place(const PHLWINDOW& w, const CBox& pane, bool warp) {
     inner.h          = std::max(inner.h, 40.0);
     inner.round();
     if (T->position() != inner) {
-        T->setPositionGlobal(inner);
+        // Through the layout: it notes the box, and goes back to it when the window
+        // leaves fullscreen.
+        if (T->space())
+            g_layoutManager->setTargetGeom(inner, T);
+        if (T->position() != inner)
+            T->setPositionGlobal(inner);
         T->rememberFloatingSize(inner.size());
     }
     if (warp)
         T->warpPositionSize();
-}
-
-static void applyGroup(const PGroup& g, bool warp, const PHLWINDOW& skip = nullptr) {
-    SBusy b;
-    g->box.round();
-    for (auto& w : g->root->windows())
-        bare(w, true);
-    g->root->layout(inside(g), S->cfg.gap->value());
-    g->root->each([&](SNode& n) {
-        if (n.leaf())
-            if (auto w = n.window.lock(); w && w != skip)
-                place(w, n.box, warp);
-    });
 }
 
 static CBox workArea(const PHLWINDOW& w) {
@@ -310,6 +303,59 @@ static CBox workArea(const PHLWINDOW& w) {
     if (!M)
         return {};
     return M->logicalBoxMinusReserved().copy().expand(-(S->cfg.padding->value() + 6.0));
+}
+
+// How small a window lets itself be made.
+static Vector2D leastOf(const PHLWINDOW& w) {
+    const auto T = w ? w->layoutTarget() : nullptr;
+    const auto M = T ? T->minSize() : std::nullopt;
+    return M ? Vector2D{std::ceil(std::max(M->x, 0.0)), std::ceil(std::max(M->y, 0.0))} : Vector2D{};
+}
+
+static Vector2D measure(SNode& n, double gap) {
+    if (n.leaf()) {
+        const auto W = n.window.lock();
+        n.least      = leastOf(W);
+        if (W) {
+            const auto E = W->getFullWindowReservedArea();
+            n.least      = n.least + E.topLeft + E.bottomRight;
+        }
+        return n.least;
+    }
+    const auto A = measure(*n.a, gap), B = measure(*n.b, gap);
+    n.least = n.horizontal ? Vector2D{A.x + gap + B.x, std::max(A.y, B.y)} : Vector2D{std::max(A.x, B.x), A.y + gap + B.y};
+    return n.least;
+}
+
+// A pane smaller than its window allows would have the window grow back over
+// the others, so the group gets longer first. Its titlebar stays in reach.
+static void makeRoom(const PGroup& g) {
+    const auto     NEED = measure(*g->root, S->cfg.gap->value()) + Vector2D{0.0, barHeight()};
+    const auto     WINS = g->root->windows();
+    const CBox     A    = WINS.empty() ? CBox{} : workArea(WINS[0]);
+    auto           axis = [](double& pos, double& size, double need, double from, double room) {
+        if (size >= need)
+            return;
+        size = need;
+        if (room > 1 && pos + size > from + room)
+            pos = std::max(std::min(pos, from), from + room - size);
+    };
+    axis(g->box.x, g->box.w, NEED.x, A.x, A.w);
+    axis(g->box.y, g->box.h, NEED.y, A.y, A.h);
+}
+
+static void applyGroup(const PGroup& g, bool warp, const PHLWINDOW& skip = nullptr) {
+    SBusy b;
+    g->box.round();
+    for (auto& w : g->root->windows())
+        bare(w, true);
+    makeRoom(g);
+    g->root->layout(inside(g), S->cfg.gap->value());
+    g->root->each([&](SNode& n) {
+        if (n.leaf())
+            if (auto w = n.window.lock(); w && w != skip)
+                place(w, n.box, warp);
+    });
 }
 
 static void fitTo(CBox& b, const CBox& area) {
@@ -579,14 +625,35 @@ static bool merge(const PHLWINDOW& from, const PHLWINDOW& to, eSide side, const 
     split->horizontal  = H;
 
     if (EXTEND) {
-        const double OLD = H ? B.w : B.h, NEW = H ? ADDBOX.w : ADDBOX.h;
+        // The group stays where it is, and what is added takes the room there is
+        // next to it. Where that is next to none, the group gives up some.
+        const CBox   A     = workArea(to);
+        const double FULL  = H ? A.w : A.h;
+        const double ROOM  = FULL < 1 ? 1e9 :
+             side == eSide::LEFT          ? dst->box.x - A.x - GAP :
+             side == eSide::RIGHT         ? A.x + A.w - dst->box.x - dst->box.w - GAP :
+             side == eSide::TOP           ? dst->box.y - A.y - GAP :
+                                            A.y + A.h - dst->box.y - dst->box.h - GAP;
+        const auto   NEEDA = measure(*add, GAP), NEEDB = measure(*dst->root, GAP);
+        const double WANT = H ? ADDBOX.w : ADDBOX.h, WAS = H ? B.w : B.h;
+        const double LEAST = std::max(H ? NEEDA.x : NEEDA.y, std::min(WANT, FULL / 4));
+        const double NEW   = std::round(std::max(LEAST, std::min(WANT, ROOM)));
+        const double FLOOR = std::min(WAS, std::max(H ? NEEDB.x : NEEDB.y, 120.0));
+        const double GIVE  = std::clamp(NEW - ROOM, 0.0, WAS - FLOOR);
+        const double OLD   = WAS - GIVE;
         split->ratio = FIRST ? NEW / (OLD + NEW) : OLD / (OLD + NEW);
         split->a     = FIRST ? add : dst->root;
         split->b     = FIRST ? dst->root : add;
         dst->root    = split;
-        (H ? dst->box.w : dst->box.h) += NEW + GAP;
+        (H ? dst->box.w : dst->box.h) += NEW + GAP - GIVE;
         if (FIRST)
-            (H ? dst->box.x : dst->box.y) -= NEW + GAP;
+            (H ? dst->box.x : dst->box.y) -= NEW + GAP - GIVE;
+        // Not even then: only now does it move.
+        if (NEW - ROOM > GIVE + 1) {
+            double& pos = H ? dst->box.x : dst->box.y;
+            const double LOW = H ? A.x : A.y;
+            pos              = std::max(LOW, std::min(pos, LOW + FULL - (H ? dst->box.w : dst->box.h)));
+        }
     } else {
         PNode self = leaf->parent ? (leaf->parent->a.get() == leaf ? leaf->parent->a : leaf->parent->b) : dst->root;
         split->parent = leaf->parent;
@@ -598,8 +665,6 @@ static bool merge(const PHLWINDOW& from, const PHLWINDOW& to, eSide side, const 
         split->b = FIRST ? self : add;
     }
     split->a->parent = split->b->parent = split.get();
-
-    fitTo(dst->box, workArea(to));
 
     if (from->m_workspace != to->m_workspace && to->m_workspace)
         for (auto& w : add->windows())
@@ -646,7 +711,21 @@ static void adopt(const PHLWINDOW& w, bool warp) {
         return;
     SNode*       n   = G->root->find(w);
     const CBox   NOW = goalBox(w), WAS = n->box;
-    const double L = NOW.x - WAS.x, R = NOW.x + NOW.w - WAS.x - WAS.w, T = NOW.y - WAS.y, B = NOW.y + NOW.h - WAS.y - WAS.h;
+    double       L = NOW.x - WAS.x, R = NOW.x + NOW.w - WAS.x - WAS.w, T = NOW.y - WAS.y, B = NOW.y + NOW.h - WAS.y - WAS.h;
+
+    // It only grew to the least it takes, about its middle. That is no reason to
+    // go anywhere: the group makes room and puts it back.
+    const auto LEAST = leastOf(w);
+    const bool GREWX = L < 0 && R > 0 && std::abs(L + R) < 2.5 && std::abs(windowBox(w).w - LEAST.x) < 1.5;
+    const bool GREWY = T < 0 && B > 0 && std::abs(T + B) < 2.5 && std::abs(windowBox(w).h - LEAST.y) < 1.5;
+    if (GREWX)
+        L = R = 0;
+    if (GREWY)
+        T = B = 0;
+    if ((GREWX || GREWY) && std::max({std::abs(L), std::abs(R), std::abs(T), std::abs(B)}) < 1.5) {
+        applyGroup(G, warp);
+        return;
+    }
     if (std::abs(L) < 1.5 && std::abs(R) < 1.5 && std::abs(T) < 1.5 && std::abs(B) < 1.5)
         return;
 
@@ -672,13 +751,11 @@ static void adopt(const PHLWINDOW& w, bool warp) {
                 p->ratio           = FIRST / SPAN;
                 return;
             }
-            if (high)
-                size += by;
-            else {
-                pos += by;
-                size -= by;
-            }
-            size = std::max(size, 2 * MIN);
+            const double FLOOR = std::max(2 * MIN, h ? G->root->least.x : G->root->least.y + barHeight());
+            const double TO    = std::max(high ? size + by : size - by, std::min(size, FLOOR));
+            if (!high)
+                pos += size - TO;
+            size = TO;
         };
         edge(false, lo);
         edge(true, hi);
@@ -1498,7 +1575,12 @@ static void tick() {
         for (auto g : std::vector<PGroup>{S->groups}) {
             // Decorations that came or went are no move of the window.
             const auto WINS = g->root->windows();
-            if (std::ranges::any_of(WINS, [](const auto& w) { return S->wins[w.get()].reserved != reservedOf(w); })) {
+            bool       back = false; // out of fullscreen: to its place, which may be another by now
+            for (auto& w : WINS) {
+                const bool FULL = fullscreen(w), WAS = std::exchange(S->wins[w.get()].full, FULL);
+                back            = back || (WAS && !FULL);
+            }
+            if (back || std::ranges::any_of(WINS, [](const auto& w) { return S->wins[w.get()].reserved != reservedOf(w); })) {
                 applyGroup(g, false);
                 continue;
             }

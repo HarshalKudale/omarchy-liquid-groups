@@ -23,6 +23,7 @@ struct SNode {
     bool                   horizontal = true; // side by side
     double                 ratio      = 0.5;
     CBox                   box;
+    Vector2D               least; // what the windows in it can't go below
 
     bool leaf() const {
         return !a;
@@ -63,7 +64,8 @@ struct SNode {
         if (leaf())
             return;
         const double SPAN  = (horizontal ? to.w : to.h) - gap;
-        const double FIRST = std::round(SPAN * ratio);
+        const double LOW = horizontal ? a->least.x : a->least.y, HIGH = SPAN - (horizontal ? b->least.x : b->least.y);
+        const double FIRST = LOW <= HIGH ? std::clamp(std::round(SPAN * ratio), LOW, HIGH) : std::round(SPAN * ratio);
         if (horizontal) {
             a->layout({to.x, to.y, FIRST, to.h}, gap);
             b->layout({to.x + FIRST + gap, to.y, SPAN - FIRST, to.h}, gap);
