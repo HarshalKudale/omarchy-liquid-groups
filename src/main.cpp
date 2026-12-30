@@ -370,30 +370,57 @@ static void dropGroup(const PGroup& g) {
     }
 }
 
-// Take a window out. The rest close the hole; a last one left is on its own
-// again, where it stands.
-static void removeWindow(const PHLWINDOW& w) {
-    const auto G = groupOf(w);
-    if (!G)
-        return;
+// How long a row or column is, by the sizes its parts have now.
+static double extent(const SNode& n, bool horizontal, double gap) {
+    if (!n.leaf() && n.horizontal == horizontal)
+        return extent(*n.a, horizontal, gap) + gap + extent(*n.b, horizontal, gap);
+    return horizontal ? n.box.w : n.box.h;
+}
 
-    auto n = G->root->find(w);
+// Sets the splits of a row or column so that its parts keep their sizes.
+static void keepSizes(SNode& n, bool horizontal, double gap) {
+    if (n.leaf() || n.horizontal != horizontal)
+        return;
+    const double A = extent(*n.a, horizontal, gap), B = extent(*n.b, horizontal, gap);
+    n.ratio = A / (A + B);
+    keepSizes(*n.a, horizontal, gap);
+    keepSizes(*n.b, horizontal, gap);
+}
+
+// Take a pane out. What stays keeps its size, so the group gets smaller by the
+// pane. Only where that would leave a hole, beside something as long as the two
+// were, does the neighbour it shared that room with have it back.
+static void removeNode(const PGroup& G, SNode* n) {
     auto p = n->parent;
     if (!p) {
         dropGroup(G);
         return;
     }
 
+    const double GAP = S->cfg.gap->value();
+    const bool   H   = p->horizontal;
+    const CBox   OUT = n->box, IN = inside(G);
+    SNode*       run = p;
+    while (run->parent && run->parent->horizontal == H)
+        run = run->parent;
+    const bool  SHRINK = !run->parent;
+
     const PNode HOLD = p->a.get() == n ? p->a : p->b; // alive until we return
-    PNode       keep = p->a.get() == n ? p->b : p->a;
-    if (validMapped(w))
-        bare(w, false);
-    if (auto gp = p->parent) {
-        keep->parent = gp;
-        (gp->a.get() == p ? gp->a : gp->b) = keep;
-    } else {
-        keep->parent = nullptr;
-        G->root      = keep;
+    const PNode KEEP = p->a.get() == n ? p->b : p->a;
+    const PNode ROOT = G->root;
+    KEEP->parent     = p->parent;
+    if (auto gp = p->parent)
+        (gp->a.get() == p ? gp->a : gp->b) = KEEP;
+    else
+        G->root = KEEP;
+
+    if (SHRINK) {
+        keepSizes(*G->root, H, GAP);
+        const double BY = (H ? OUT.w : OUT.h) + GAP;
+        (H ? G->box.w : G->box.h) -= BY;
+        if (H ? OUT.x <= IN.x + 1 : OUT.y <= IN.y + 1)
+            (H ? G->box.x : G->box.y) += BY;
+        G->restore.reset();
     }
 
     if (G->root->leaf()) {
@@ -401,6 +428,15 @@ static void removeWindow(const PHLWINDOW& w) {
         return;
     }
     applyGroup(G, false);
+}
+
+static void removeWindow(const PHLWINDOW& w) {
+    const auto G = groupOf(w);
+    if (!G)
+        return;
+    if (validMapped(w) && G->root->find(w)->parent)
+        bare(w, false);
+    removeNode(G, G->root->find(w));
 }
 
 static PNode leafFor(const PHLWINDOW& w) {
@@ -578,8 +614,8 @@ static bool eject(const PHLWINDOW& w) {
     if (!G)
         return false;
     const CBox GB = G->box;
-    CBox       b  = goalBox(w);
     removeWindow(w);
+    CBox b = goalBox(w); // with its own titlebar now, on top of the size it had
 
     // Out through the nearest side of the group, if there is room on it.
     const auto   A   = workArea(w);
@@ -1433,21 +1469,8 @@ static void tick() {
             // By node: a destroyed window has no handle to look up.
             if (const auto w = gone->window.lock())
                 removeWindow(w);
-            else if (auto p = gone->parent) {
-                PNode keep   = p->a.get() == gone ? p->b : p->a;
-                auto  gp     = p->parent;
-                auto  G      = g;
-                keep->parent = gp;
-                if (gp)
-                    (gp->a.get() == p ? gp->a : gp->b) = keep;
-                else
-                    G->root = keep;
-                if (G->root->leaf())
-                    dropGroup(G);
-                else
-                    applyGroup(G, false);
-            } else
-                dropGroup(g);
+            else
+                removeNode(PGroup{g}, gone);
             again = true;
             break;
         }

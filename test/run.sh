@@ -2,12 +2,12 @@
 # Drives real pointer drags and window actions in nested sessions and checks the
 # outcome. Each part is independent and has a session of its own.
 #   test/run.sh            every part, side by side
-#   test/run.sh <part>     geometry | where | columns | actions | leaving | anywhere | minimize | titlebar
+#   test/run.sh <part>     geometry | where | columns | sizes | actions | leaving | anywhere | minimize | titlebar
 cd "$(dirname "$(readlink -f "$0")")/.."
 
 if [[ $# -eq 0 ]]; then
   pids=() status=0
-  for part in geometry where columns actions leaving anywhere minimize titlebar; do
+  for part in geometry where columns sizes actions leaving anywhere minimize titlebar; do
     "$0" "$part" & pids+=($!)
   done
   for pid in "${pids[@]}"; do wait "$pid" || status=1; done
@@ -91,6 +91,41 @@ columns)
     build $ORDER; lands 1972 1568 808 "one"
     build $ORDER; lands 1180 1160 1216 "one two three"
   done
+  ;;
+sizes)
+  # Whoever stays in a group keeps the size it has when another one leaves.
+  sizes() { H clients -j | jq -c 'map({key:.class,value:.size})|from_entries'; }
+  same() { check "$1" "sizes | jq --argjson was '$WAS' 'to_entries|all(.value==\$was[.key])'"; }
+  row() {
+    E "for _, g in ipairs({$(state | jq -r '.groups|map(.id)|join(",")')}) do o.liquid.ungroup(g) end" >/dev/null; sleep 0.2
+    put one 1160 150 500 500; put two 1668 150 300 500; put three 1976 150 400 500; sleep 0.35
+    D 'hl.dsp.focus({window="class:two"})'; E 'hl.plugin.liquid.merge("l")' >/dev/null; sleep 0.3
+    D 'hl.dsp.focus({window="class:three"})'; E 'hl.plugin.liquid.merge("l")' >/dev/null; sleep 0.35
+    check "a row of three" "box | jq '.==[1160,120,1216,530]'"
+    WAS=$(sizes)
+  }
+  out() { D "hl.dsp.focus({window=\"class:$1\"})"; E 'hl.plugin.liquid.eject()' >/dev/null; sleep 0.4; }
+  row; out three; same "the last leaves"; check "the group is that much shorter" "box | jq '.==[1160,120,808,530]'"
+  row; out two; same "the middle one leaves"; check "the others move up" "box | jq '.==[1160,120,908,530]'"
+  row; out one; same "the first leaves"; check "the others stay in place" "box | jq '.==[1668,120,708,530]'"
+  row; pull 2150 400 2150 900; same "one dragged out"; check "the same" "box | jq '.==[1160,120,808,530]'"
+  out two; same "the last two part"; check "no group" "state | jq '.groups==[]'"
+  # Under all of it, and out again.
+  row; win "foot -a four" 0; check "a fourth" "H clients -j | jq 'length==4'"
+  D 'hl.dsp.window.move({workspace="2",window="class:four"})'
+  put four 1170 800 640 200; sleep 0.35; pull 1180 860 1180 770
+  check "under all" "state | jq '.groups[0].windows|length==4'"
+  sleep 0.4; WAS=$(sizes); kill "$(cl four .pid)"; check "closes" "H clients -j | jq 'length==3'"; sleep 0.3
+  same "and nothing else changes"; check "the group is as before" "box | jq '.==[1160,120,1216,530]'"
+  # Maximized: what stays does not spread out either.
+  D 'hl.dsp.window.fullscreen({mode="maximized",action="toggle",window="class:one"})'; check "maximized" "state | jq '.groups[0].maximized'"; sleep 0.4
+  WAS=$(sizes); out three; same "one leaves a maximized group"
+  # Sharing a column: the room goes back to the one it came from.
+  row; out three; put three 1700 800 640 200; sleep 0.35; BEFORE=$(box); pull 1800 860 1800 770
+  check "under the second column" "state | jq '.groups[0].windows|length==3'"; sleep 0.4
+  check "in a group of the same size" "box | jq --argjson b '$BEFORE' '.==\$b'"
+  out three; check "which it still has after" "box | jq --argjson b '$BEFORE' '.==\$b'"
+  check "with the column as it was" "cl two '.size==[300,500]'"
   ;;
 where)
   # The pointer picks the pane. How wide the window is makes no difference.

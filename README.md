@@ -50,6 +50,9 @@ bright line shows the edge it will go to:
 - at the gap between two: along those two;
 - at either end of the group: along all of it.
 
+A window that leaves keeps its size, and so do the ones that stay: the group gets
+smaller by it. Where it shared a column, its room goes back to that column.
+
 A line in the accent color, and the long dot in the titlebar, mark the window with the
 focus. Move the pointer to another, or use `Super + arrows`.
 
