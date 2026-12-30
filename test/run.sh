@@ -1,0 +1,263 @@
+#!/bin/bash
+# Drives real pointer drags and window actions in nested sessions and checks the
+# outcome. Each part is independent and has a session of its own.
+#   test/run.sh            every part, side by side
+#   test/run.sh <part>     geometry | actions | leaving | anywhere | minimize | titlebar
+cd "$(dirname "$(readlink -f "$0")")/.."
+
+if [[ $# -eq 0 ]]; then
+  pids=() status=0
+  for part in geometry actions leaving anywhere minimize titlebar; do
+    "$0" "$part" & pids+=($!)
+  done
+  for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+  exit $status
+fi
+
+PART=$1 FAILED=0
+export LIQUID_TEST=1 LIQUID_LOG=$PWD/build/nested-$PART.log
+SIG=$(test/start.sh headless) || exit 1
+. test/lib.sh
+finish() {
+  if ! H version >/dev/null 2>&1; then echo "FAIL $PART: the session crashed, see $LIQUID_LOG"; exit 1; fi
+  STATE=$(tr '\0' '\n' <"/proc/$(H instances -j | jq --arg s "$SIG" '.[]|select(.instance==$s)|.pid')/environ" | sed -n 's/^XDG_STATE_HOME=//p')
+  H dispatch 'hl.dsp.exit()' >/dev/null
+  [[ $STATE == */liquid-state.* ]] && sleep 0.3 && rm -rf "$STATE"
+  exit $FAILED
+}
+trap finish EXIT
+
+state() { H liquid; }
+addr() { H clients -j | jq -r --arg c "$1" '.[]|select(.class==$c)|.address'; }
+cl() { H clients -j | jq -c --arg c "$1" ".[]|select(.class==\$c)|$2"; }
+check() { # name, command: polls for up to 3 seconds
+  local i
+  for ((i = 0; i < 60; i++)); do
+    if [[ $(eval "$2" 2>/dev/null) == true ]]; then echo "ok   $PART: $1"; return; fi
+    sleep 0.05
+  done
+  echo "FAIL $PART: $1"; state; clients; FAILED=1
+}
+D() { H dispatch "$1" >/dev/null; }
+put() { E "hl.dispatch(hl.dsp.window.resize({x=$4,y=$5,relative=false,window=\"class:$1\"})) hl.dispatch(hl.dsp.window.move({x=$2,y=$3,relative=false,window=\"class:$1\"}))" >/dev/null; }
+drag() { mv_ "$1" "$2"; btn true; glide "$1" "$2" "$3" "$4" 14; btn false; }
+box() { state | jq -c '.groups[0].box'; }
+n() { state | jq '.groups[0].windows|length'; }
+
+mv_ 2000 500
+D 'hl.dsp.focus({monitor="TEST"})'
+for c in one two three; do win "foot -a $c" 0; done
+check "three windows open" "H clients -j | jq 'length==3'"
+for c in one two three; do D "hl.dsp.window.move({workspace=\"2\",window=\"class:$c\"})"; done
+put one 1160 150 760 520; put two 2200 220 480 360; put three 2480 740 420 260
+check "placed" "cl two '.at==[2200,220] and .size==[480,360]'"
+sleep 0.4
+
+join_two() { drag 2400 205 2145 205; check "drag joins two windows" "state | jq '(.groups|length)==1 and (.groups[0].windows|length)==2'"; sleep 0.4; }
+join_three() { drag 2600 725 2110 705; check "drag stacks a third" "state | jq '.groups[0].windows|length==3'"; sleep 0.4; }
+
+case $PART in
+geometry)
+  drag 2400 205 2290 205; sleep 0.3
+  check "a drop out of reach does not join" "state | jq '.groups==[] and .pulls==0'"
+  put two 2200 220 480 360; sleep 0.4
+  join_two; join_three
+  check "the outer box stays" "box | jq '.==[1160,120,1248,550]'"
+  drag 1924 400 1700 400
+  check "divider moves both columns" "state | jq '.groups[0].windows|map(.pane)|.[0][2]==536 and .[1][0]==1704 and .[2][0]==1704'"
+  drag 2000 135 2100 235
+  check "a titlebar drag moves the group" "box | jq '.==[1260,220,1248,550]'"
+  check "every window came along" "cl one '.at==[1260,250]'"
+  D 'hl.dsp.window.resize({x=100,y=0,relative=true,window="class:three"})'
+  check "resizing a member keeps the panes flush" "state | jq '.groups[0]|(.windows|map(.pane)) as \$p | \$p[1][2]==\$p[2][2] and (\$p[1][0]+\$p[1][2])==(.box[0]+.box[2])'"
+  ;;
+actions)
+  join_two; join_three
+  B=$(box)
+  D 'hl.dsp.window.fullscreen({mode="maximized",action="toggle",window="class:two"})'
+  check "maximize fills the screen with the group" "state | jq '.groups[0]|.maximized and .box[2]>1850 and .box[3]>1000'"
+  sleep 0.4
+  D 'hl.dsp.window.fullscreen({mode="maximized",action="toggle",window="class:one"})'
+  check "and again restores it" "box | jq --argjson b '$B' '.==\$b'"
+  sleep 0.4
+  D 'hl.dsp.window.tag({tag="+omarchy-minimized-from-2",window="class:one"})'
+  D 'hl.dsp.window.move({workspace="special:minimized",follow=false,window="class:one"})'
+  check "minimize takes the whole group" "H clients -j | jq 'all(.[]; .workspace.name==\"special:minimized\")'"
+  check "with the dock's tag" "cl three '(.tags|index(\"omarchy-minimized-from-2\"))!=null'"
+  D 'hl.dsp.window.move({workspace="2",follow=false,window="class:three"})'
+  check "restoring one restores all" "H clients -j | jq 'all(.[]; .workspace.id==2)'"
+  check "still a group, in place" "box | jq --argjson b '$B' '.==\$b'"
+  D 'hl.dsp.window.move({workspace="3",follow=false,window="class:two"})'
+  check "another workspace takes the group" "H clients -j | jq 'all(.[]; .workspace.id==3)'"
+  D 'hl.dsp.window.move({workspace="2",follow=false,window="class:two"})'
+  check "and back" "H clients -j | jq 'all(.[]; .workspace.id==2)'"
+  win "foot -a other" 0
+  check "another window opens" "H clients -j | jq 'length==4'"
+  D 'hl.dsp.window.close({window="class:two"})'
+  check "closing one closes the group, not the rest" "H clients -j | jq 'map(.class)==[\"other\"]'"
+  ;;
+anywhere)
+  # Groups are made of floating windows, whatever the workspace does.
+  D 'hl.dsp.window.float({action="off",window="class:three"})'
+  check "one window tiles" "cl three '.floating|not'"
+  sleep 0.4
+  put one 1160 150 760 520; put two 2200 220 480 360; sleep 0.3
+  join_two
+  check "floating ones join above a tiled one" "state | jq '.groups[0].windows|length==2'"
+  D 'hl.dsp.focus({window="class:three"})'
+  check "a tiled one does not join" "[[ \$(E 'if hl.plugin.liquid.can() or hl.plugin.liquid.merge(\"l\") then error() end') == ok ]] && state | jq '.groups[0].windows|length==2'"
+  D 'hl.dsp.focus({window="class:one"})'
+  check "a floating one can" "[[ \$(E 'if not hl.plugin.liquid.can() then error() end') == ok ]] && echo true"
+  # As the list on the bar does it, by number.
+  ID=$(state | jq '.groups[0].id'); B=$(box)
+  D 'hl.dsp.focus({workspace="5"})'
+  E "o.liquid.minimize($ID)" >/dev/null
+  check "minimize from another workspace" "state | jq '.groups[0].minimized>0'"
+  check "leaves that one in front" "H activeworkspace -j | jq '.id==5'"
+  D 'hl.dsp.focus({workspace="2"})'
+  E "o.liquid.show($ID)" >/dev/null
+  check "showing it brings it back" "state | jq '.groups[0]|.minimized==0 and .workspace==2'"
+  check "in place" "box | jq --argjson b '$B' '.==\$b'"
+  D 'hl.dsp.focus({workspace="5"})'
+  E "o.liquid.show($ID)" >/dev/null
+  check "or goes to it" "H activeworkspace -j | jq '.id==2'"
+  E "o.liquid.minimize(9999) o.liquid.show(9999) o.liquid.ungroup(9999) o.liquid.close(9999)" >/dev/null
+  check "a number that is no group does nothing" "state | jq '.groups|length==1'"
+  E "o.liquid.ungroup($ID)" >/dev/null
+  check "ungroup" "state | jq '.groups==[]'"
+  check "keeps the windows" "H clients -j | jq 'length==3'"
+  sleep 0.4
+  E 'hl.config({plugin={liquid={single=false}}})' >/dev/null
+  check "without glass around single windows" "state | jq '.blobs==0'"
+  drag 1500 130 1502 132; put one 1160 150 760 520; put two 2200 220 480 360; sleep 0.4
+  join_two
+  check "which still group" "state | jq '.blobs==1'"
+  ID=$(state | jq '.groups[0].id')
+  E "o.liquid.close($ID)" >/dev/null
+  check "close by number" "H clients -j | jq 'map(.class)==[\"three\"]'"
+  ;;
+minimize)
+  away() { H clients -j | jq "[.[]|select(.workspace.name==\"special:minimized\")|.class]|sort==$1"; }
+  join_two
+  B=$(box)
+  D 'hl.dsp.focus({window="class:one"})'
+  E 'o.liquid.minimize()' >/dev/null
+  check "minimize takes the group alone" "away '[\"one\",\"two\"]'"
+  check "focus stays on the workspace" "H activeworkspace -j | jq '.id==2'"
+  E 'o.liquid.restore()' >/dev/null
+  check "restore brings it back" "away '[]'"
+  check "in place" "box | jq --argjson b '$B' '.==\$b'"
+  check "and in front" "H activewindow -j | jq '.class==\"one\" or .class==\"two\"'"
+  # Two groups, so the order matters.
+  win "foot -a four" 0
+  check "a fourth window" "H clients -j | jq 'length==4'"
+  D 'hl.dsp.window.move({workspace="2",window="class:four"})'
+  put three 2480 700 300 260; put four 1300 780 400 240; sleep 0.4
+  D 'hl.dsp.focus({window="class:four"})'
+  E 'hl.plugin.liquid.merge("r")' >/dev/null
+  check "a second group" "state | jq '.groups|length==2'"
+  E 'o.liquid.minimize()' >/dev/null
+  check "goes first" "away '[\"four\",\"three\"]'"
+  D 'hl.dsp.focus({window="class:one"})'
+  E 'o.liquid.minimize()' >/dev/null
+  check "both are away" "away '[\"four\",\"one\",\"three\",\"two\"]'"
+  E "o.liquid.restore($(state | jq '.groups|min_by(.minimized).id'))" >/dev/null
+  check "the older one can come back first" "away '[\"one\",\"two\"]'"
+  D 'hl.dsp.focus({workspace="4"})'
+  E 'o.liquid.restore()' >/dev/null
+  check "restores to the workspace in front" "H clients -j | jq 'all(.[]|select(.class==\"one\" or .class==\"two\"); .workspace.id==4)'"
+  check "still as groups" "state | jq '(.groups|length)==2 and all(.groups[]; .minimized==0)'"
+  D 'hl.dsp.focus({window="class:one"})'
+  E 'o.liquid.minimize()' >/dev/null
+  check "away once more" "away '[\"one\",\"two\"]'"
+  kill "$(cl one .pid)" "$(cl two .pid)"
+  check "a group closed while away is gone" "state | jq '.groups|length==1'"
+  ;;
+titlebar)
+  # A window's box starts below its own titlebar, so pane and box tell them apart.
+  bars() { check "$1" "H clients -j | jq '[.[]|select((.tags//[])|index(\"liquid-pane\"))]|length==$2'"; }
+  bars "windows start with their own" 0
+  join_two; join_three
+  bars "none in a group" 3
+  check "the panes fill the group under its titlebar" "state | jq '.groups[0]|.box[1]==120 and .windows[0].pane==[1160,150,760,520] and (.windows[2].pane|.[1]+.[3])==670'"
+  check "without room for one" "cl one '.at==[1160,150] and .size==[760,520]'"
+  E 'hl.plugin.testkit.mods(64)' >/dev/null
+  drag 2100 550 2130 560
+  drag 2130 560 2100 550
+  E 'hl.plugin.testkit.mods(0)' >/dev/null
+  check "super and a drag inside a window keep the group" "state | jq '.groups[0]|.box==[1160,120,1248,550] and (.windows|length)==3'"
+  drag 1500 135 1540 175
+  check "dragging it moves the group" "box | jq '.==[1200,160,1248,550]'"
+  E 'hl.plugin.testkit.mods(65)' >/dev/null
+  drag 1540 175 1500 135
+  E 'hl.plugin.testkit.mods(0)' >/dev/null
+  check "all of it, with super and shift too" "state | jq '.groups[0]|.box==[1160,120,1248,550] and (.windows|length)==3'"
+  sleep 0.5
+  click() { mv_ "$1" "$2"; sleep 0.05; btn true; sleep 0.02; btn false; }
+  click 2351 135
+  check "its button maximizes" "state | jq '.groups[0]|.maximized and .box[2]>1850'"
+  sleep 0.4
+  read -r X Y < <(box | jq -r '"\(.[0]+300) \(.[1]+15)"')
+  click "$X" "$Y"; sleep 0.05; click "$X" "$Y"
+  check "a double click restores" "box | jq '.==[1160,120,1248,550]'"
+  sleep 0.5
+  click 1500 135; sleep 0.6; mv_ 1510 140; mv_ 1600 300
+  check "a click alone moves nothing" "box | jq '.==[1160,120,1248,550]'"
+  click 2323 135
+  check "its button minimizes" "H clients -j | jq 'all(.[]; .workspace.name==\"special:minimized\")'"
+  E 'o.liquid.restore()' >/dev/null
+  check "and back" "H clients -j | jq 'all(.[]; .workspace.id==2)'"
+  sleep 0.4
+  D 'hl.dsp.focus({window="class:three"})'
+  E 'hl.plugin.liquid.eject()' >/dev/null
+  bars "who leaves gets a titlebar again" 2
+  E "o.liquid.ungroup($(state | jq '.groups[0].id'))" >/dev/null
+  bars "and so do all when the group ends" 0
+  check "where they stood" "cl one '.at==[1160,150] and .size==[760,520]'"
+  D 'hl.dsp.window.close({window="class:three"})'
+  check "one is gone" "H clients -j | jq 'length==2'"
+  D 'hl.dsp.focus({window="class:two"})'
+  E 'hl.plugin.liquid.merge("l")' >/dev/null
+  check "a pair again" "state | jq '.groups[0].windows|length==2'"
+  sleep 0.5
+  read -r X Y < <(box | jq -r '"\(.[0]+.[2]-28) \(.[1]+15)"')
+  click "$X" "$Y"
+  check "its button closes them" "H clients -j | jq 'length==0'"
+  ;;
+leaving)
+  join_two; join_three
+  D 'hl.dsp.focus({window="class:three"})'
+  E 'hl.plugin.liquid.eject()' >/dev/null
+  check "eject takes one out" "state | jq '.groups[0].windows|length==2'"
+  check "the rest close the hole" "state | jq '.groups[0]|.windows[1].pane[3]==.box[3]-30'"
+  sleep 0.4
+  D 'hl.dsp.focus({window="class:three"})'
+  E 'hl.plugin.liquid.merge("u")' >/dev/null
+  check "merge by key" "state | jq '.groups[0].windows|length==3'"
+  sleep 0.4
+  E 'hl.plugin.testkit.mods(65)' >/dev/null
+  drag 2100 550 2450 900
+  E 'hl.plugin.testkit.mods(0)' >/dev/null
+  check "super, shift and a drag inside a window pull it out" "state | jq '.groups[0].windows|length==2'"
+  sleep 0.3
+  D 'hl.dsp.focus({window="class:three"})'
+  E 'hl.plugin.liquid.merge("u")' >/dev/null
+  check "and it can go back" "state | jq '.groups[0].windows|length==3'"
+  sleep 0.4
+  P=$(cl two .pid)
+  kill "$P"
+  check "a member that dies leaves cleanly" "state | jq '.groups[0].windows|length==2'"
+  D 'hl.dsp.window.float({action="off",window="class:three"})'
+  check "tiling a member ends a pair" "state | jq '.groups==[]'"
+  D 'hl.dsp.window.float({action="on",window="class:three"})'
+  sleep 0.3
+  SO=$PWD/build/liquid.so
+  for _ in 1 2 3; do
+    H plugin unload "$SO" >/dev/null; sleep 0.1
+    H plugin load "$SO" >/dev/null; sleep 0.1
+  done
+  check "survives reloading the plugin" "H plugin list -j | jq 'any(.[]; .name==\"liquid-groups\")'"
+  H reload >/dev/null
+  check "and the config" "state | jq '.build==\"dev\"'"
+  ;;
+esac

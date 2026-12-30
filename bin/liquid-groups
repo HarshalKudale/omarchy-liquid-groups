@@ -1,0 +1,209 @@
+#!/bin/bash
+# Builds the compositor part of Liquid Groups and puts it in and out of the
+# running Hyprland. No config file is touched: out means as if never installed.
+#
+#   liquid-groups start          load it if it is on, building it first if need be
+#   liquid-groups on | off       turn it on or off, and remember
+#   liquid-groups apply          set keys and colors, as after a config reload
+#   liquid-groups frames on|off  glass around single windows too, or groups alone
+#   liquid-groups builder NAME   compile in the distrobox NAME, or on the "host"
+#   liquid-groups build FILE [liquid|testkit]
+#
+# start, on and off say how it goes in lines of JSON: {"state": ..., ...}
+
+ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/liquid-groups
+CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/liquid-groups
+
+say() { jq -cn --arg state "$1" --arg detail "${2:-}" --argjson boxes "${3:-[]}" '{$state, $detail, $boxes}'; }
+lua() { jq -Rn --arg s "$1" '$s'; }
+
+loaded() { hyprctl liquid 2>/dev/null | jq -r '.build // empty' 2>/dev/null; }
+
+unload() {
+  local build
+  build=$(loaded)
+  [[ -n $build ]] || return 0
+  hyprctl plugin unload "$CACHE/$build/liquid.so" >/dev/null
+  # Loading and unloading reload the config, which puts every key back.
+  [[ -z $(loaded) ]]
+}
+
+# ---------------------------------------------------------------- building
+
+compile() { # out target key: where the compiler is
+  local host= src=$ROOT/src/main.cpp flags
+  [[ $2 == testkit ]] && src=$ROOT/test/testkit.cpp
+  if [[ -e /run/.containerenv ]]; then
+    # Against the headers of the Hyprland outside.
+    host=/run/host
+    export PKG_CONFIG_SYSROOT_DIR=$host PKG_CONFIG_LIBDIR=$host/usr/lib/pkgconfig:$host/usr/share/pkgconfig
+  fi
+  flags=$(pkg-config --cflags pixman-1 libdrm hyprland libinput libudev wayland-server xkbcommon) || return 1
+  # Written aside and moved, since a running Hyprland may have the old one mapped.
+  # shellcheck disable=SC2086
+  nice g++ ${host:+--sysroot=$host} -shared -fPIC -std=c++26 -O2 -g1 --no-gnu-unique -Wall -Wno-narrowing \
+    -Wno-missing-field-initializers "-DLIQUID_BUILD=\"$3\"" $flags "$src" -o "$1.new" && mv "$1.new" "$1"
+}
+
+build() { # out target key
+  local where
+  where=$(cat "$STATE/builder" 2>/dev/null)
+  where=${LIQUID_BUILDER:-${where:-host}}
+  mkdir -p "$(dirname "$1")"
+  if [[ $where == host ]]; then
+    compile "$@"
+  else
+    distrobox enter "$where" -- bash "$ROOT/bin/liquid-groups" compile "$@"
+  fi
+}
+
+# Runs the new build in a Hyprland of its own, out of sight, and prints what that
+# says it is. A build that would bring Hyprland down does it there.
+trial() { # so
+  local dir inner i
+  dir=$(mktemp -d) || return 1
+  cat >"$dir/hyprland.lua" <<LUA
+hl.config({ misc = { disable_hyprland_logo = true }, xwayland = { enabled = false } })
+hl.on("hyprland.start", function() hl.exec_cmd($(lua "bash '$dir/probe'")) end)
+LUA
+  cat >"$dir/probe" <<PROBE
+echo "\$HYPRLAND_INSTANCE_SIGNATURE" >'$dir/instance'
+hyprctl output create headless TRIAL >/dev/null
+hyprctl plugin load '$1' >/dev/null
+sleep 0.2
+{ hyprctl version -j | jq -r .abiHash; hyprctl liquid | jq -r .build; } >'$dir/out.new' 2>&1
+hyprctl plugin unload '$1' >/dev/null
+hyprctl version >/dev/null && mv '$dir/out.new' '$dir/out'
+hyprctl dispatch 'hl.dsp.exit()'
+PROBE
+  inner="ulimit -c 0
+export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1 HYPRLAND_NO_CRASHREPORTER=1
+timeout -k 1 10 Hyprland --config '$dir/hyprland.lua' >'$dir/log' 2>&1; touch '$dir/done'"
+  hyprctl dispatch "hl.dsp.exec_cmd($(lua "bash -c ${inner@Q}"), { workspace = \"special:liquid-trial silent\", no_initial_focus = true })" >/dev/null
+  for ((i = 0; i < 120; i++)); do
+    [[ -e $dir/done ]] && break
+    sleep 0.1
+  done
+  cat "$dir/out" 2>/dev/null
+  # Scripts that look for the session take the newest of these folders.
+  inner=$(cat "$dir/instance" 2>/dev/null)
+  [[ -n $inner && $inner != "$HYPRLAND_INSTANCE_SIGNATURE" ]] && rm -rf "${XDG_RUNTIME_DIR:?}/hypr/$inner"
+  [[ -e $dir/done ]] && rm -rf "$dir"
+}
+
+# ---------------------------------------------------------------- in and out
+
+# The keys, as they are bound right now, that someone made their own. Those stay.
+taken() {
+  hyprctl binds -j | jq -r '
+    {"64 M": "Minimize window to the dock", "64 J": "Toggle window split", "72 G": "Move active window out of group",
+     "72 LEFT": "Move window to group on left", "72 RIGHT": "Move window to group on right",
+     "72 UP": "Move window to group on top", "72 DOWN": "Move window to group on bottom",
+     "72 M": "", "72 W": "", "65 mouse:272": ""} as $stock
+    | [.[] | {key: "\(.modmask) \(if .key | startswith("mouse") then .key else .key | ascii_upcase end)", description}
+       | select($stock[.key] != null and $stock[.key] != .description) | "[\"\(.key)\"]=true"]
+    | "{" + join(",") + "}"'
+}
+
+apply() {
+  local frames=true
+  [[ -n $(loaded) ]] || return 1
+  [[ -e $STATE/frames-off ]] && frames=false
+  hyprctl eval "LIQUID_TAKEN = $(taken) LIQUID_FRAMES = $frames dofile($(lua "$ROOT/hypr/liquid.lua"))" >/dev/null
+}
+
+start() {
+  local abi key so detail boxes seen
+  mkdir -p "$STATE" "$CACHE"
+  exec 9>"$STATE/lock"
+  flock 9
+
+  if [[ -e $STATE/off ]]; then
+    unload
+    say "$(cat "$STATE/off" | grep -x crashed || echo off)"
+    return
+  fi
+
+  # Still marked as just loaded, by a session that is gone: it did not last.
+  seen=$(cat "$STATE/loading" 2>/dev/null)
+  if [[ -n $seen && $seen != "$HYPRLAND_INSTANCE_SIGNATURE" ]]; then
+    rm -f "$STATE/loading"
+    echo crashed >"$STATE/off"
+    say crashed
+    return
+  fi
+
+  abi=$(hyprctl version -j | jq -r '.abiHash // empty')
+  [[ -n $abi ]] || { say failed "This Hyprland does not say which version it is."; return; }
+  key=$(cat "$ROOT"/src/* | cat - <(echo "$abi") | sha256sum | cut -c1-16)
+  so=$CACHE/$key/liquid.so
+
+  if [[ $(loaded) == "$key" ]]; then
+    apply
+    say on
+    return
+  fi
+
+  if [[ ! -e $so ]]; then
+    # Headers newer than the Hyprland that runs: it was updated under us.
+    if ! grep -q "$(hyprctl version -j | jq -r .commit)" /usr/include/hyprland/src/version.h 2>/dev/null; then
+      if [[ -e /usr/include/hyprland/src/version.h ]]; then say restart; else say failed "Hyprland's headers are not installed."; fi
+      return
+    fi
+    if [[ ! -s $STATE/builder && -z ${LIQUID_BUILDER:-} ]]; then
+      # Who keeps compilers in containers gets to say so.
+      boxes=$(distrobox list --no-color 2>/dev/null | awk -F'|' 'NR > 1 { gsub(/ /, "", $2); print $2 }' | jq -Rnc '[inputs | select(length > 0)]')
+      if [[ -n $boxes && $boxes != "[]" ]]; then
+        say builder "" "$boxes"
+        return
+      fi
+    fi
+    say building
+    if ! build "$so" liquid "$key" >"$CACHE/build.log" 2>&1; then
+      detail=$(grep -m1 -E "error|not found|No such|Error" "$CACHE/build.log" || tail -n1 "$CACHE/build.log")
+      say failed "$(cut -c1-300 <<<"$detail")"
+      return
+    fi
+    say testing
+    detail=$(trial "$so")
+    if [[ $detail != "$abi"$'\n'"$key" ]]; then
+      rm -rf "${CACHE:?}/$key"
+      if [[ -n $detail && ${detail%%$'\n'*} != "$abi" ]]; then say restart; else say failed "The new build did not pass its trial run, so it was not loaded."; fi
+      return
+    fi
+  fi
+
+  if ! unload; then
+    say failed "The version that is loaded does not unload. Log out and in again."
+    return
+  fi
+  echo "$HYPRLAND_INSTANCE_SIGNATURE" >"$STATE/loading"
+  detail=$(hyprctl plugin load "$so" 2>&1)
+  if [[ $(loaded) != "$key" ]]; then
+    rm -f "$STATE/loading"
+    say failed "$(cut -c1-300 <<<"$detail")"
+    return
+  fi
+  apply
+  # Half a minute without trouble and it counts as sound.
+  (sleep 30; rm -f "$STATE/loading") 9>&- >/dev/null 2>&1 &
+  # Builds for other versions are of no more use.
+  find "$CACHE" -mindepth 1 -maxdepth 1 -type d ! -name "$key" -exec rm -rf {} +
+  say on
+}
+
+main() {
+  case ${1:-} in
+    start) start ;;
+    on) mkdir -p "$STATE"; rm -f "$STATE/off" "$STATE/loading"; start ;;
+    off) mkdir -p "$STATE"; echo off >"$STATE/off"; rm -f "$STATE/loading"; start ;;
+    apply) apply ;;
+    frames) mkdir -p "$STATE"; if [[ $2 == off ]]; then touch "$STATE/frames-off"; else rm -f "$STATE/frames-off"; fi; apply ;;
+    builder) mkdir -p "$STATE"; echo "$2" >"$STATE/builder"; [[ ${3:-} != start ]] || start ;;
+    build) build "$2" "${3:-liquid}" "${4:-dev}" ;;
+    compile) shift; compile "$@" ;;
+    *) sed -n '2,/^$/s/^# \{0,1\}//p' "$ROOT/bin/liquid-groups"; return 1 ;;
+  esac
+}
+main "$@"; exit
